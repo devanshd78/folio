@@ -6,9 +6,9 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "dev": "node scripts/start.mjs",
+    "dev": "node scripts/start.ts",
     "build": "next build",
-    "start": "node scripts/start.mjs --production",
+    "start": "node scripts/start.ts --production",
     "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test tests/*.test.ts",
     "check": "tsc --noEmit"
   },

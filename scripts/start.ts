@@ -18,7 +18,7 @@ const children = [
   ),
 ];
 let stopping = false;
-function stop(code) {
+function stop(code: number) {
   if (stopping) return;
   stopping = true;
   for (const child of children) child.kill();
