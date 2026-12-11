@@ -239,6 +239,9 @@ test(
       const unrelated = (await readJson(alice.upload("other.txt", "Saffron inventory is checked weekly."), 201)).id;
       const ambiguous = await readJson(alice.ask(prompt), 400);
       assert.match(ambiguous.error, /select one document/i);
+      const library = await readJson(alice.ask("Summarize my documents."));
+      assert.equal(library.mode, "summary");
+      assert.equal(new Set(library.claims.map((c: { source: { docId: string } }) => c.source.docId)).size, 2);
       const selected = await readJson(alice.ask("Summarize this document.", cv));
       assert.equal(selected.mode, "summary");
       assert.doesNotMatch(JSON.stringify(selected.claims), /Saffron|pesos/);
@@ -269,11 +272,15 @@ test(
     assert.equal(preview.version, 1);
     assert.match(preview.passages.join("\n"), /Delhi\s+INR 4,500/);
     await expectStatus(alice.page(handbook, 1, 3), 404);
+    await expectStatus(alice.page(handbook, Number.NaN, 1), 400);
     const table = await readJson(alice.ask("What is the nightly hotel limit for Delhi?", handbook));
     assert.equal(table.mode, "excerpt");
     assert.equal(table.claims[0].source.page, 2);
     assert.equal(table.claims[0].source.docId, handbook);
     assert.match(table.claims[0].quote, /Delhi\s+INR 4,500/);
+    const listedTable = await readJson(alice.ask("What is the listed hotel limit per night for Delhi?", handbook));
+    assert.equal(listedTable.mode, "excerpt");
+    assert.match(listedTable.claims[0].quote, /Delhi\s+INR 4,500/);
     const unsupported = await readJson(alice.ask("Who is the astronaut on Mars?", handbook));
     assert.equal(unsupported.mode, "abstain");
     assert.deepEqual(unsupported.claims, []);

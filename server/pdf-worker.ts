@@ -29,13 +29,19 @@ async function extract() {
       const fragments = items
         .filter((i): i is TextItem => "str" in i && !!i.str.trim())
         .sort((a, b) => b.transform[5] - a.transform[5]);
+      const itemHeight = (item: TextItem) =>
+        item.height > 0
+          ? item.height
+          : Math.hypot(item.transform[2], item.transform[3]) ||
+            Math.hypot(item.transform[0], item.transform[1]) ||
+            10;
       const rows: TextItem[][] = [];
       for (const item of fragments) {
         const row = rows.at(-1);
         if (
           row &&
           Math.abs(row[0].transform[5] - item.transform[5]) <=
-            Math.max(1, Math.min(3, item.height * 0.25))
+            Math.max(1, Math.min(3, itemHeight(item) * 0.25))
         )
           row.push(item);
         else rows.push([item]);
@@ -47,9 +53,10 @@ async function extract() {
             .map((item, i) => {
               if (!i) return item.str;
               const last = row[i - 1],
+                h = Math.max(itemHeight(item), itemHeight(last)),
                 gap = item.transform[4] - last.transform[4] - last.width;
               const space =
-                gap > item.height ? "    " : gap > item.height * 0.1 ? " " : "";
+                gap > h ? "    " : gap > h * 0.1 ? " " : "";
               return space + item.str;
             })
             .join("");

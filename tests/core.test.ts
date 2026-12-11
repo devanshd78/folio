@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { Store, type Evidence } from "../server/store.ts";
 import { chunkPages, parseFile } from "../server/ingest.ts";
 import { respond, retrieve, validateClaims } from "../server/rag.ts";
+import { isLibraryOverviewRequest, isOverviewRequest, summarize, summarizeLibrary } from "../server/summary.ts";
 
 test("tenant boundaries, version preconditions and cascading deletion", () => {
   const s = new Store(":memory:");
@@ -124,4 +125,74 @@ test("remote model configuration never receives evidence and weak matches abstai
   assert.equal(conflict.mode, "passages");
   assert.equal(conflict.claims.length, 2);
   assert.equal(outbound.mock.callCount(), 0);
+});
+
+test("table wording, morphology, follow-up noise, wrapped tables, and multi-unit claims", async () => {
+  const table: Evidence = {
+    docId: "travel", version: 1, page: 2, title: "Travel",
+    body: "City    Nightly hotel limit\nDelhi    INR 4,500\nPune    INR 3,500",
+  };
+  const delhiRow = [{ source: 1, unit: 1 }];
+  for (const q of [
+    "What is the listed nightly hotel limit for Delhi?",
+    "What is the hotel limit per night for Delhi?",
+    "What are the hotel limits in Delhi?",
+    "Also what is the nightly hotel limit for Delhi?",
+  ]) {
+    assert.match(validateClaims(delhiRow, [table], q)[0].quote, /Delhi\s+INR 4,500/);
+  }
+  assert.deepEqual(validateClaims(delhiRow, [table], "What is the listed nightly hotel limit for Mumbai?"), []);
+
+  const pipeTable = await parseFile("rates.md", Buffer.from([
+    "| City | Notes | Limit |",
+    "| :--- | :--- | :--- |",
+    "| Delhi | | INR 4,500 |",
+    "| Pune | Metro | INR 3,500 |",
+  ].join("\n")));
+  assert.equal(pipeTable.chunks.length, 1);
+  assert.match(pipeTable.chunks[0].body, /\| Pune \| Metro \| INR 3,500 \|/);
+
+  const wrappedTable = chunkPages([[
+    "City      Rule                   Limit",
+    "Delhi     Approved hotels        INR 4,500",
+    "          with original receipt",
+    "Pune      Approved hotels        INR 3,500",
+  ].join("\n")]);
+  assert.equal(wrappedTable.length, 1);
+  const evidence = { ...wrappedTable[0], docId: "w", title: "W", version: 1 };
+  assert.match(validateClaims([{ source: 1, unit: 2 }], [evidence], "What is the hotel limit for Pune?")[0].quote, /Pune/);
+
+  const twoSentences: Evidence = {
+    docId: "reloc", version: 1, page: 1, title: "Relocation",
+    body: "Relocation Stipend.\nThe maximum allowance is $5,000.",
+  };
+  const combined = validateClaims([{ source: 1, unit: 1 }, { source: 1, unit: 2 }], [twoSentences], "What is the maximum relocation stipend?");
+  assert.equal(combined.length, 2);
+  assert.deepEqual(
+    validateClaims(
+      [{ source: 1, unit: 1 }, { source: 2, unit: 1 }],
+      [twoSentences, { ...twoSentences, docId: "other", body: "Travel meals limit." }],
+      "What is the relocation meal limit?",
+    ),
+    [],
+  );
+});
+
+test("overview intent detection and long-sentence / multi-doc summaries", () => {
+  assert.equal(isOverviewRequest("What is inside this document?"), true);
+  assert.equal(isOverviewRequest("What does this contract cover?"), true);
+  assert.equal(isLibraryOverviewRequest("Summarize my documents"), true);
+  assert.equal(isLibraryOverviewRequest("Summarize this document"), false);
+  assert.equal(isOverviewRequest("What does this document say about deadlines?"), false);
+
+  const longClause = "Termination Notice.\n" +
+    "Either party may terminate this service agreement for convenience by providing at least sixty calendar days advance written notice to the other party specifying the effective date, provided all undisputed invoices for delivered milestones prior to that termination notice date remain payable in full within thirty days under standard billing terms and conditions of this contract.";
+  const docA: Evidence = { docId: "a", title: "Contract.pdf", version: 1, page: 1, body: longClause };
+  const docB: Evidence = { docId: "b", title: "Policy.pdf", version: 1, page: 1, body: "Scope\nAll travel expenses require itemized receipts within 14 days." };
+  const single = summarize([docA]);
+  assert.equal(single.mode, "summary");
+  assert.match(single.claims[0].quote, /sixty calendar days/);
+  const lib = summarizeLibrary([docA, docB]);
+  assert.equal(lib.mode, "summary");
+  assert.equal(new Set(lib.claims.map((c) => c.source.docId)).size, 2);
 });

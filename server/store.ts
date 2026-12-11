@@ -50,9 +50,15 @@ export class Store {
     if (this.account(email))
       throw new Problem(409, "An account with this email already exists.");
     const id = randomUUID();
-    this.db
-      .prepare("INSERT INTO users(id,email,password) VALUES (?,?,?)")
-      .run(id, email, password);
+    try {
+      this.db
+        .prepare("INSERT INTO users(id,email,password) VALUES (?,?,?)")
+        .run(id, email, password);
+    } catch (e) {
+      if (e instanceof Error && /UNIQUE constraint failed/i.test(e.message))
+        throw new Problem(409, "An account with this email already exists.");
+      throw e;
+    }
     return id;
   }
   session(owner: string) {

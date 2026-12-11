@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { Store, Problem } from "./store.ts";
 import { parseFile } from "./ingest.ts";
 import { respond, retrieve } from "./rag.ts";
-import { isOverviewRequest, summarize } from "./summary.ts";
+import { isLibraryOverviewRequest, isOverviewRequest, summarize, summarizeLibrary } from "./summary.ts";
 
 const data = process.env.DATA_DIR ?? "data";
 mkdirSync(data, { recursive: true });
@@ -120,11 +120,17 @@ app.get("/api/workspace", (_req, res) => {
   const { id, email } = res.locals.user;
   res.json({ email, revision: store.revision(id), documents: store.list(id) });
 });
+function requireVersionParam(raw: unknown) {
+  const version = Number(raw);
+  if (!Number.isSafeInteger(version) || version < 1)
+    throw new Problem(400, "Invalid document version.");
+  return version;
+}
 app.get("/api/documents/:id/pages/:page", (req, res) => {
   const result = store.readPage(
     res.locals.user.id,
     req.params.id,
-    Number(req.query.version),
+    requireVersionParam(req.query.version),
     Number(req.params.page),
   );
   res.json(result);
@@ -145,7 +151,7 @@ const upload = async (req: Request, res: Response) => {
   if (parsing >= 3)
     throw new Problem(429, "The parser is busy. Try again shortly.");
   const target = req.params.id
-    ? { id: String(req.params.id), version: Number(req.query.version) }
+    ? { id: String(req.params.id), version: requireVersionParam(req.query.version) }
     : undefined;
   if (target) store.requireVersion(owner, target.id, target.version);
   parsing++;
@@ -163,7 +169,11 @@ const raw = express.raw({ type: "application/octet-stream", limit: "10mb" });
 app.post("/api/documents", raw, upload);
 app.put("/api/documents/:id", raw, upload);
 app.delete("/api/documents/:id", (req, res) => {
-  store.remove(res.locals.user.id, req.params.id, Number(req.query.version));
+  store.remove(
+    res.locals.user.id,
+    req.params.id,
+    requireVersionParam(req.query.version),
+  );
   res.sendStatus(204);
 });
 const generating = new Set<string>();
@@ -174,13 +184,14 @@ app.post("/api/chat", async (req, res) => {
     throw new Problem(400, "Ask a question of 1–1,000 characters.");
   const doc = req.body?.docId;
   const overview = isOverviewRequest(q);
+  const libraryOverview = isLibraryOverviewRequest(q);
   const documents = doc != null || overview ? store.list(owner) : [];
   if (
     doc != null &&
     (typeof doc !== "string" || !documents.some((d) => d.id === doc))
   )
     throw new Problem(404, "Document unavailable.");
-  if (overview && doc == null && documents.length > 1)
+  if (overview && !libraryOverview && doc == null && documents.length > 1)
     throw new Problem(400, "Select one document in your library to summarize it.");
   if (generating.has(owner) || generating.size >= 4)
     throw new Problem(
@@ -195,11 +206,15 @@ app.post("/api/chat", async (req, res) => {
         ? req.body.previous.slice(0, 1000)
         : "";
     const followup =
-      previous && /\b(it|that|those|they|also|them|this)\b|^and\b/i.test(q);
-    const scope = doc ?? (overview ? documents[0]?.id : undefined);
+      previous &&
+      (/^(?:and|what about|how about|same for)\b/i.test(q.trim()) ||
+        /\b(it|its|that|those|they|them|their|also|too)\b/i.test(q));
+    const scope = doc ?? (overview && documents.length === 1 ? documents[0].id : undefined);
     const passages = store.passages(owner, scope);
     const result = overview
-      ? summarize(passages)
+      ? scope
+        ? summarize(passages)
+        : summarizeLibrary(passages)
       : await respond(
           q,
           retrieve(followup ? q + " " + previous : q, passages),

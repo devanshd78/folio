@@ -77,13 +77,35 @@ export function chunkPages(pages: string[]): Passage[] {
         // Keep column labels on each chunk of a long, regular table. Never
         // infer labels across a page break or across a ragged row.
         while (row < lines.length && tableCells(lines[row])?.length === columns) {
-          if (length + lines[row].length > 1400) flush();
+          let entry = lines[row];
+          let next = row + 1;
+          while (
+            next < lines.length &&
+            next - row <= 2 &&
+            /^\s{4,}\S/.test(lines[next]) &&
+            !isHeader(lines[next]) &&
+            !tableCells(lines[next])
+          ) {
+            next++;
+          }
+          if (
+            next > row + 1 &&
+            next < lines.length &&
+            tableCells(lines[next])?.length === columns
+          ) {
+            const joined = [entry, ...lines.slice(row + 1, next).map((s) => s.trim())].join(" ");
+            if (joined.length <= 900) {
+              entry = joined;
+              row = next - 1;
+            }
+          }
+          if (length + entry.length > 1400) flush();
           if (!buffer.length) {
             buffer.push(line);
             length = line.length + 1;
           }
-          buffer.push(lines[row]);
-          length += lines[row].length + 1;
+          buffer.push(entry);
+          length += entry.length + 1;
           row++;
         }
         flush();

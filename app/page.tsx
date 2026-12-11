@@ -83,6 +83,9 @@ function Modal({
       ref={ref}
       className="modal"
       aria-labelledby={titleId}
+      onClick={(e) => {
+        if (e.target === ref.current) onDismiss();
+      }}
       onCancel={(e) => {
         e.preventDefault();
         onDismiss();
@@ -139,6 +142,14 @@ function message(e: unknown) {
 function SummaryCoverage({ claims, documents }: { claims: Claim[]; documents: DocumentInfo[] }) {
   const source = claims[0]?.source;
   if (!source) return null;
+  const distinctDocs = new Set(claims.map((c) => c.source.docId)).size;
+  if (distinctDocs > 1) {
+    return (
+      <p className="summary-coverage">
+        Selected excerpts across <strong>{distinctDocs} documents</strong>
+      </p>
+    );
+  }
   const doc = documents.find((d) => d.id === source.docId && d.version === source.version);
   const pages = new Set(claims.map((c) => c.source.page)).size;
   return (
@@ -483,13 +494,15 @@ function Workspace({
     [error, setError] = useState(""),
     [status, setStatus] = useState("");
   const [deleting, setDeleting] = useState<DocumentInfo | null>(null),
-    [mobile, setMobile] = useState(false);
+    [mobile, setMobile] = useState(false),
+    [dragging, setDragging] = useState(false);
   const [preview, setPreview] = useState<{ doc: DocumentInfo; page: number } | null>(null);
   const upload = useRef<HTMLInputElement>(null),
     replace = useRef<DocumentInfo | null>(null),
     bottom = useRef<HTMLDivElement>(null),
     revision = useRef(space.revision),
-    request = useRef(0);
+    request = useRef(0),
+    pollFailed = useRef(false);
   useLayoutEffect(() => {
     if (revision.current !== space.revision) {
       revision.current = space.revision;
@@ -507,7 +520,20 @@ function Workspace({
   useEffect(() => {
     let live = true;
     const poll = () => {
-      if (live) void refresh().catch((e) => setError(message(e)));
+      if (!live) return;
+      void refresh()
+        .then(() => {
+          if (live && pollFailed.current) {
+            pollFailed.current = false;
+            setError("");
+          }
+        })
+        .catch((e) => {
+          if (live) {
+            pollFailed.current = true;
+            setError(message(e));
+          }
+        });
     };
     const id = setInterval(poll, 6000);
     window.addEventListener("focus", poll);
@@ -553,17 +579,17 @@ function Workspace({
     if (e instanceof ApiError && (e.status === 401 || e.status === 409))
       await refresh().catch((err) => setError(message(err)));
   }
-  async function add(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
+  async function uploadFile(file: File, old: DocumentInfo | null) {
     setError("");
     setStatus("");
+    if (!/\.(pdf|txt|md)$/i.test(file.name)) {
+      setError("Choose a PDF, TXT or Markdown file.");
+      return;
+    }
     if (file.size > 10 * 1024 * 1024) {
       setError("Choose a file up to 10 MB.");
       return;
     }
-    const old = replace.current;
     setBusy(old ? "Replacing document…" : "Reading document…");
     try {
       await api(
@@ -585,6 +611,12 @@ function Workspace({
       setBusy("");
       replace.current = null;
     }
+  }
+  async function add(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    await uploadFile(file, replace.current);
   }
   async function remove() {
     if (!deleting) return;
@@ -700,7 +732,7 @@ function Workspace({
               <button onClick={() => choose(d.id)} title={d.title}>
                 <Icon name="pages" />
                 <span>
-                  {d.title}
+                  <span className="doctitle">{d.title}</span>
                   <small>
                     {d.pages} {d.pages === 1 ? "page" : "pages"} · v{d.version}
                   </small>
@@ -749,7 +781,31 @@ function Workspace({
           </button>
         </div>
       </aside>
-      <section className="conversation">
+      <section
+        className={"conversation" + (dragging ? " drop-active" : "")}
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes("Files")) {
+            e.preventDefault();
+            if (!busy) setDragging(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node))
+            setDragging(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          if (busy) return;
+          const files = e.dataTransfer.files;
+          if (files.length > 1) {
+            setError("Drop one file at a time.");
+            return;
+          }
+          const dropped = files[0];
+          if (dropped) void uploadFile(dropped, null);
+        }}
+      >
         <header>
           <button
             className="menu"
@@ -764,6 +820,19 @@ function Workspace({
           {current && (
             <button className="reader-button" onClick={() => setPreview({ doc: current, page: 1 })}>
               <Icon name="pages" size={15} /> Read pages
+            </button>
+          )}
+          {turns.length > 0 && !asking && !busy && (
+            <button
+              className="reader-button"
+              onClick={() => {
+                setTurns([]);
+                setSource(null);
+                setError("");
+                setStatus("");
+              }}
+            >
+              Clear chat
             </button>
           )}
           <span className="private">
@@ -827,7 +896,7 @@ function Workspace({
                     )}
                     {turn.claims.map((c, j) => (
                       <div className="claim" key={j}>
-                        {turn.mode === "summary" && c.section && c.section !== turn.claims[j - 1]?.section && (
+                        {turn.mode === "summary" && c.section && (c.section !== turn.claims[j - 1]?.section || c.source.docId !== turn.claims[j - 1]?.source.docId) && (
                           <h3 className="summary-section">{c.section}</h3>
                         )}
                         {c.text && !c.text.includes("\n") ? <p>{c.text}</p> : <pre>{c.text || c.quote}</pre>}
@@ -900,14 +969,21 @@ function Workspace({
           </form>
           <div className="composer-scope">
             <small>Scope · {current?.title ?? "All documents"}</small>
-            {(current || space.documents.length === 1) && (
+            {(current || space.documents.length === 1) ? (
               <button
                 disabled={asking || !!busy}
                 onClick={() => void ask("Summarize this document.")}
               >
                 Summarize this document
               </button>
-            )}
+            ) : space.documents.length > 1 ? (
+              <button
+                disabled={asking || !!busy}
+                onClick={() => void ask("Summarize my documents.")}
+              >
+                Summarize library
+              </button>
+            ) : null}
           </div>
         </div>
       </section>
