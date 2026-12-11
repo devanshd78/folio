@@ -1,26 +1,32 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 
 test(
   "private HTTP workflow, failed ingestion rollback, citation gating and in-flight invalidation",
-  { timeout: 30000 },
+  { timeout: 90000 },
   async (t) => {
     const dir = await mkdtemp(join(tmpdir(), "folio-it-"));
-    let hold = false,
+    let lastPrompt = "",
+      offline = false,
+      hold = false,
       answerMode = "valid",
       began: () => void = () => {},
       release: () => void = () => {};
     const model = createServer(async (req, res) => {
-      for await (const _ of req) {
-        /* Drain prompt. */
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      lastPrompt = Buffer.concat(chunks).toString("utf8");
+      if (offline) {
+        res.writeHead(503).end();
+        return;
       }
       if (hold) {
         began();
@@ -35,12 +41,8 @@ test(
             content: JSON.stringify({
               claims: [
                 {
-                  answer: "Meals cost 500 rupees.",
                   source: 1,
-                  quote:
-                    answerMode === "valid"
-                      ? "Meals cost 500 rupees."
-                      : "Fabricated quote.",
+                  unit: answerMode === "valid" ? 1 : 999,
                 },
               ],
             }),
@@ -86,20 +88,23 @@ test(
     const call = (
       url: string,
       method = "GET",
-      body?: string | object,
+      body?: string | object | Uint8Array,
       cookie = "",
+      workspace?: string,
     ) =>
       fetch("http://127.0.0.1:" + port + "/api/" + url, {
         method,
         headers: {
           "X-Folio-Request": "1",
           Cookie: cookie,
+          ...(workspace && { "X-Folio-Workspace": encodeURIComponent(workspace) }),
           "Content-Type":
-            typeof body === "string"
+            typeof body === "string" || body instanceof Uint8Array
               ? "application/octet-stream"
               : "application/json",
         },
-        body: typeof body === "string" ? body : JSON.stringify(body),
+        body: body instanceof Uint8Array ? Uint8Array.from(body)
+          : typeof body === "string" ? body : JSON.stringify(body),
       });
     for (let i = 0; i < 100; i++) {
       try {
@@ -118,80 +123,155 @@ test(
       assert.equal(res.status, 200);
       return res.headers.get("set-cookie")!.split(";")[0];
     }
-    const a = await account("a@folio.test"),
-      b = await account("b@folio.test");
-    const added = await call(
-      "documents?name=guide.txt",
-      "POST",
-      "Meals cost 500 rupees.",
-      a,
-    );
-    assert.equal(added.status, 201);
-    const { id } = await added.json();
-    assert.deepEqual(
-      (await (await call("workspace", "GET", undefined, b)).json()).documents,
-      [],
-    );
-    assert.equal(
-      (
-        await call(
-          "chat",
-          "POST",
-          { docId: id, question: "What do meals cost?" },
-          b,
-        )
-      ).status,
-      404,
-    );
-    assert.equal(
-      (
-        await call(
-          "documents/" + id + "?name=scan.pdf&version=1",
-          "PUT",
-          "bad PDF",
-          a,
-        )
-      ).status,
-      422,
-    );
-    const ask = () =>
-      call("chat", "POST", { question: "What do meals cost?" }, a);
-    assert.equal((await (await ask()).json()).mode, "answer");
+    async function expectStatus(request: Promise<Response>, status: number) {
+      const response = await request;
+      assert.equal(response.status, status, await response.text());
+    }
+    async function readJson(request: Promise<Response>, status = 200) {
+      const response = await request;
+      assert.equal(response.status, status);
+      return response.json();
+    }
+    function client(cookie: string) {
+      return {
+        workspace: () => readJson(call("workspace", "GET", undefined, cookie)),
+        upload: (name: string, body: string | Uint8Array) =>
+          call("documents?name=" + name, "POST", body, cookie),
+        replace: (id: string, version: number, name: string, text: string) =>
+          call(`documents/${id}?name=${name}&version=${version}`, "PUT", text, cookie),
+        remove: (id: string, version: number) =>
+          call(`documents/${id}?version=${version}`, "DELETE", undefined, cookie),
+        page: (id: string, version: number, page = 1) =>
+          call(`documents/${id}/pages/${page}?version=${version}`, "GET", undefined, cookie),
+        ask: (question = "What do meals cost?", docId?: string) =>
+          call("chat", "POST", { question, docId }, cookie),
+      };
+    }
+    async function changeDuringGeneration(
+      ask: () => Promise<Response>, change: () => Promise<void>,
+    ) {
+      hold = true;
+      const started = new Promise<void>((resolve) => { began = resolve; });
+      const pending = ask();
+      try {
+        await Promise.race([
+          started,
+          pending.then(() => { throw Error("Expected the model to start generating."); }),
+        ]);
+        await change();
+      } finally {
+        hold = false;
+        release();
+      }
+      return pending;
+    }
+
+    const aliceSession = await account("a@folio.test");
+    const bobSession = await account("b@folio.test");
+    const alice = client(aliceSession);
+    const bob = client(bobSession);
+    // A second tab logged in as Bob while the first still displays Alice's workspace.
+    await expectStatus(call("documents?name=stale.txt", "POST", "Private text.", bobSession, "a@folio.test"), 409);
+    await expectStatus(call("auth/logout", "POST", {}, bobSession, "a@folio.test"), 409);
+    const { id } = await readJson(alice.upload("guide.txt", "Meals cost 500 rupees."), 201);
+    assert.deepEqual((await bob.workspace()).documents, []);
+    await expectStatus(bob.ask("What do meals cost?", id), 404);
+    await expectStatus(bob.page(id, 1), 404);
+    await expectStatus(bob.remove(id, 1), 404);
+    await expectStatus(bob.replace(id, 1, "guide.txt", "Another account."), 404);
+    assert.deepEqual((await readJson(bob.ask())).claims, []);
+    await expectStatus(bob.upload("guide.txt", "Meals cost 900 pesos."), 201);
+    await expectStatus(alice.upload("GUIDE.txt", "Duplicate title."), 409);
+    await expectStatus(alice.replace(id, 1, "scan.pdf", "bad PDF"), 422);
+    assert.deepEqual((await readJson(alice.page(id, 1))).passages, ["Meals cost 500 rupees."]);
+
+    const first = await readJson(alice.ask());
+    assert.equal(first.mode, "answer");
+    assert.equal(first.claims[0].source.docId, id);
+    assert.equal(first.claims[0].source.version, 1);
+    assert.equal(first.claims[0].quote, "Meals cost 500 rupees.");
+    assert.doesNotMatch(lastPrompt, /900 pesos/);
     answerMode = "invalid";
-    assert.equal((await (await ask()).json()).mode, "abstain");
+    assert.equal((await readJson(alice.ask())).mode, "abstain");
     answerMode = "valid";
-    hold = true;
-    const waiting = new Promise<void>((r) => {
-      began = r;
+    const stale = await changeDuringGeneration(alice.ask, () =>
+      expectStatus(alice.replace(id, 1, "new.txt", "Meals cost 700 rupees."), 200),
+    );
+    assert.equal(stale.status, 409);
+    assert.doesNotMatch(await stale.text(), /500|rupees|guide\.txt/i);
+    const replacement = await readJson(alice.ask());
+    assert.equal(replacement.mode, "answer");
+    assert.equal(replacement.claims[0].source.version, 2);
+    assert.equal(replacement.claims[0].source.title, "new.txt");
+    assert.equal(replacement.claims[0].quote, "Meals cost 700 rupees.");
+    assert.doesNotMatch(lastPrompt, /500 rupees|900 pesos/);
+    await expectStatus(alice.page(id, 1), 409);
+    await expectStatus(alice.replace(id, 1, "stale.txt", "Old version."), 409);
+    await expectStatus(alice.remove(id, 1), 409);
+    const deleted = await changeDuringGeneration(alice.ask, () => expectStatus(alice.remove(id, 2), 204));
+    assert.equal(deleted.status, 409);
+    assert.equal((await readJson(alice.ask())).mode, "abstain");
+    assert.deepEqual((await alice.workspace()).documents, []);
+    await expectStatus(alice.page(id, 2), 404);
+    assert.equal((await bob.workspace()).documents.length, 1);
+
+    // Check a PDF table with the binary upload, preview and chat routes used by the UI.
+    offline = true;
+    const pdf = await readFile("examples/Fieldwork-handbook-v1.pdf");
+    const handbook = (await readJson(alice.upload("handbook.pdf", pdf), 201)).id;
+    const preview = await readJson(alice.page(handbook, 1, 2));
+    assert.equal(preview.page, 2);
+    assert.equal(preview.pages, 2);
+    assert.equal(preview.version, 1);
+    assert.match(preview.passages.join("\n"), /Delhi\s+INR 4,500/);
+    await expectStatus(alice.page(handbook, 1, 3), 404);
+    const table = await readJson(alice.ask("What is the nightly hotel limit for Delhi?", handbook));
+    assert.equal(table.mode, "excerpt");
+    assert.equal(table.claims[0].source.page, 2);
+    assert.equal(table.claims[0].source.docId, handbook);
+    assert.match(table.claims[0].quote, /Delhi\s+INR 4,500/);
+    const unsupported = await readJson(alice.ask("Who is the astronaut on Mars?", handbook));
+    assert.equal(unsupported.mode, "abstain");
+    assert.deepEqual(unsupported.claims, []);
+
+    offline = false;
+    const signedOut = await changeDuringGeneration(
+      () => alice.ask("What is the receipt deadline?"),
+      () => expectStatus(call("auth/logout", "POST", {}, aliceSession), 204),
+    );
+    assert.equal(signedOut.status, 401);
+    await expectStatus(call("workspace", "GET", undefined, aliceSession), 401);
+    const login = (password: string) =>
+      call("auth/login", "POST", { email: "a@folio.test", password });
+    await expectStatus(login("wrong-password"), 401);
+    const signedIn = await login("testing-password");
+    assert.equal(signedIn.status, 200);
+    const current = signedIn.headers.get("set-cookie")!.split(";")[0];
+    assert.notEqual(current, aliceSession);
+    assert.equal((await client(current).workspace()).documents[0].id, handbook);
+
+    // Sign out after the server has accepted the upload headers, before
+    // sending the file. Completing that upload must not create a document.
+    const slow = request(`http://127.0.0.1:${port}/api/documents?name=late.txt`, {
+      method: "POST",
+      headers: {
+        "X-Folio-Request": "1",
+        "Content-Type": "application/octet-stream",
+        Expect: "100-continue",
+        Cookie: current,
+      },
     });
-    const pending = ask();
-    await waiting;
-    assert.equal(
-      (
-        await call(
-          "documents/" + id + "?name=new.txt&version=1",
-          "PUT",
-          "Meals cost 700 rupees.",
-          a,
-        )
-      ).status,
-      200,
-    );
-    release();
-    assert.equal((await pending).status, 409);
-    hold = false;
-    assert.equal(
-      (await call("documents/" + id + "?version=1", "DELETE", undefined, a))
-        .status,
-      409,
-    );
-    assert.equal(
-      (await call("documents/" + id + "?version=2", "DELETE", undefined, a))
-        .status,
-      204,
-    );
-    assert.equal((await (await ask()).json()).mode, "abstain");
-    assert.equal((await call("auth/logout", "POST", {}, a)).status, 204);
-    assert.equal((await call("workspace", "GET", undefined, a)).status, 401);
+    const accepted = once(slow, "continue");
+    const completed = once(slow, "response");
+    slow.flushHeaders();
+    await accepted;
+    await expectStatus(call("auth/logout", "POST", {}, current), 204);
+    slow.end("This upload was revoked.");
+    const [response] = await completed;
+    assert.equal(response.statusCode, 401);
+    response.resume();
+    const reauthenticated = await login("testing-password");
+    const restored = client(reauthenticated.headers.get("set-cookie")!.split(";")[0]);
+    assert.deepEqual((await restored.workspace()).documents.map((doc: { id: string }) => doc.id), [handbook]);
   },
 );

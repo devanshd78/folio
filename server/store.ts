@@ -85,6 +85,25 @@ export class Store {
     return this.db.prepare("SELECT revision FROM users WHERE id=?").get(owner)!
       .revision as number;
   }
+  requireVersion(owner: string, id: string, version: number) {
+    const document = this.db
+      .prepare("SELECT version,pages FROM docs WHERE owner=? AND id=?")
+      .get(owner, id) as Pick<DocumentInfo, "version" | "pages"> | undefined;
+    if (!document) throw new Problem(404, "Document unavailable.");
+    if (document.version !== version)
+      throw new Problem(409, "This file changed. Refresh and retry.");
+    return document;
+  }
+  readPage(owner: string, id: string, version: number, page: number) {
+    const document = this.requireVersion(owner, id, version);
+    if (!Number.isSafeInteger(page) || page < 1 || page > document.pages)
+      throw new Problem(404, "Page unavailable.");
+    const rows = this.db.prepare(`
+      SELECT c.body FROM chunks c JOIN docs d ON c.doc=d.id
+      WHERE d.owner=? AND d.id=? AND d.version=? AND c.page=? ORDER BY c.id
+    `).all(owner, id, version, page) as { body: string }[];
+    return { page, pages: document.pages, version, passages: rows.map((row) => row.body) };
+  }
   passages(owner: string, docId?: string) {
     const query =
       "SELECT d.id AS docId,title,version,page,body FROM chunks c JOIN docs d ON c.doc=d.id WHERE d.owner=?";
@@ -117,15 +136,11 @@ export class Store {
   ) {
     return this.mutate(owner, () => {
       const docs = this.list(owner);
-      const previous = target
-        ? docs.find((d) => d.id === target.id)
-        : undefined;
-      if (target && !previous) throw new Problem(404, "Document unavailable.");
-      if (target && previous?.version !== target.version)
-        throw new Problem(409, "This file changed. Refresh and retry.");
+      if (target) this.requireVersion(owner, target.id, target.version);
       if (
-        !target &&
-        docs.some((d) => d.title.toLowerCase() === title.toLowerCase())
+        docs.some(
+          (d) => d.id !== target?.id && d.title.toLowerCase() === title.toLowerCase(),
+        )
       )
         throw new Problem(
           409,
@@ -133,14 +148,14 @@ export class Store {
         );
       if (!target && docs.length >= 30)
         throw new Problem(422, "Your workspace holds up to 30 documents.");
-      const id = previous?.id ?? randomUUID();
-      if (previous) {
+      const id = target?.id ?? randomUUID();
+      if (target) {
         this.db.prepare("DELETE FROM chunks WHERE doc=?").run(id);
         this.db
           .prepare(
-            "UPDATE docs SET version=version+1,pages=?,updated=? WHERE id=? AND owner=?",
+            "UPDATE docs SET title=?,version=version+1,pages=?,updated=? WHERE id=? AND owner=?",
           )
-          .run(pages, Date.now(), id, owner);
+          .run(title, pages, Date.now(), id, owner);
       } else
         this.db
           .prepare("INSERT INTO docs VALUES(?,?,?,?,?,?)")
@@ -154,12 +169,8 @@ export class Store {
   }
   remove(owner: string, id: string, version: number) {
     this.mutate(owner, () => {
-      if (
-        !this.db
-          .prepare("DELETE FROM docs WHERE owner=? AND id=? AND version=?")
-          .run(owner, id, version).changes
-      )
-        throw new Problem(409, "Document already changed or unavailable.");
+      this.requireVersion(owner, id, version);
+      this.db.prepare("DELETE FROM docs WHERE owner=? AND id=?").run(owner, id);
     });
   }
 }

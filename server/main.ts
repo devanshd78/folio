@@ -29,6 +29,14 @@ const cookie = (req: Request) =>
   req.headers.cookie?.match(
     /(?:^|;\s*)folio_session=([a-f0-9]{64})(?:;|$)/,
   )?.[1] ?? "";
+function sessionUser(req: Request) {
+  const user = store.user(cookie(req));
+  if (!user) throw new Problem(401, "Sign in to open your workspace.");
+  const workspace = req.get("X-Folio-Workspace");
+  if (workspace !== undefined && workspace !== encodeURIComponent(user.email))
+    throw new Problem(409, "Your account changed. Refresh the workspace.");
+  return user;
+}
 const sessionOptions = {
   httpOnly: true,
   secure: process.env.COOKIE_SECURE === "true",
@@ -44,6 +52,7 @@ const dummySalt = randomBytes(16).toString("hex");
 app.post("/api/auth/:action", async (req, res) => {
   const { action } = req.params;
   if (action === "logout") {
+    if (req.get("X-Folio-Workspace") !== undefined) sessionUser(req);
     store.logout(cookie(req));
     res.clearCookie("folio_session", sessionOptions).sendStatus(204);
     return;
@@ -103,14 +112,21 @@ app.post("/api/auth/:action", async (req, res) => {
     .json({ email });
 });
 app.use("/api", (req, res, next) => {
-  const user = store.user(cookie(req));
-  if (!user) throw new Problem(401, "Sign in to open your workspace.");
-  res.locals.user = user;
+  res.locals.user = sessionUser(req);
   next();
 });
 app.get("/api/workspace", (_req, res) => {
   const { id, email } = res.locals.user;
   res.json({ email, revision: store.revision(id), documents: store.list(id) });
+});
+app.get("/api/documents/:id/pages/:page", (req, res) => {
+  const result = store.readPage(
+    res.locals.user.id,
+    req.params.id,
+    Number(req.query.version),
+    Number(req.params.page),
+  );
+  res.json(result);
 });
 let parsing = 0;
 const upload = async (req: Request, res: Response) => {
@@ -127,12 +143,15 @@ const upload = async (req: Request, res: Response) => {
     throw new Problem(400, "Choose a file up to 10 MB.");
   if (parsing >= 3)
     throw new Problem(429, "The parser is busy. Try again shortly.");
+  const target = req.params.id
+    ? { id: String(req.params.id), version: Number(req.query.version) }
+    : undefined;
+  if (target) store.requireVersion(owner, target.id, target.version);
   parsing++;
   try {
     const parsed = await parseFile(name, req.body);
-    const target = req.params.id
-      ? { id: String(req.params.id), version: Number(req.query.version) }
-      : undefined;
+    // The session can expire or be revoked while the upload is read and parsed.
+    sessionUser(req);
     const id = store.save(owner, name, parsed.pages, parsed.chunks, target);
     res.status(target ? 200 : 201).json({ id });
   } finally {
@@ -177,8 +196,10 @@ app.post("/api/chat", async (req, res) => {
       store.passages(owner, doc),
     );
     const result = await respond(q, passages, followup ? previous : "");
-    if (!store.user(cookie(req))) throw new Problem(401, "Your session ended.");
-    if (store.revision(owner) !== revision)
+    // Every document write increments its owner's revision in the same
+    // transaction. Check the authenticated snapshot after inference and send
+    // synchronously, without yielding between the check and serialization.
+    if (sessionUser(req).revision !== revision)
       throw new Problem(
         409,
         "Your documents changed. Ask again for current evidence.",
