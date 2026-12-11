@@ -894,22 +894,51 @@ function Workspace({
                         answer from this evidence.
                       </p>
                     )}
-                    {turn.claims.map((c, j) => (
-                      <div className="claim" key={j}>
-                        {turn.mode === "summary" && c.section && (c.section !== turn.claims[j - 1]?.section || c.source.docId !== turn.claims[j - 1]?.source.docId) && (
-                          <h3 className="summary-section">{c.section}</h3>
-                        )}
-                        {c.text && !c.text.includes("\n") ? <p>{c.text}</p> : <pre>{c.text || c.quote}</pre>}
-                        <button
-                          className="citation"
-                          onClick={() => void inspect(c)}
-                        >
-                          <Icon name="quote" size={13} />
-                          {c.source.title} · p. {c.source.page} · v
-                          {c.source.version}
-                        </button>
+                    {turn.answer && (
+                      <p className="ai-answer">{turn.answer}</p>
+                    )}
+                    {turn.answer && turn.mode === "answer" ? (
+                      <div className="evidence-strip">
+                        <div className="citation-list">
+                          {turn.claims.map((c, j) => (
+                            <button
+                              key={j}
+                              className="citation"
+                              onClick={() => void inspect(c)}
+                            >
+                              <Icon name="quote" size={13} />
+                              {c.source.title} · p. {c.source.page} · v
+                              {c.source.version}
+                            </button>
+                          ))}
+                        </div>
+                        <details className="evidence-details">
+                          <summary>Supporting source quote</summary>
+                          {turn.claims.map((c, j) => (
+                            <div className="claim" key={j}>
+                              {c.text && !c.text.includes("\n") ? <p>{c.text}</p> : <pre>{c.text || c.quote}</pre>}
+                            </div>
+                          ))}
+                        </details>
                       </div>
-                    ))}
+                    ) : (
+                      turn.claims.map((c, j) => (
+                        <div className="claim" key={j}>
+                          {turn.mode === "summary" && c.section && (c.section !== turn.claims[j - 1]?.section || c.source.docId !== turn.claims[j - 1]?.source.docId) && (
+                            <h3 className="summary-section">{c.section}</h3>
+                          )}
+                          {c.text && !c.text.includes("\n") ? <p>{c.text}</p> : <pre>{c.text || c.quote}</pre>}
+                          <button
+                            className="citation"
+                            onClick={() => void inspect(c)}
+                          >
+                            <Icon name="quote" size={13} />
+                            {c.source.title} · p. {c.source.page} · v
+                            {c.source.version}
+                          </button>
+                        </div>
+                      ))
+                    )}
                   </>
                 )}
               </article>

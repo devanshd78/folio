@@ -592,6 +592,33 @@ article h2 {
   font-weight: 700;
   margin-bottom: 10px;
 }
+.ai-answer {
+  font-size: 16px;
+  line-height: 1.65;
+  color: var(--ink);
+  margin: 8px 0 12px;
+}
+.evidence-strip {
+  display: grid;
+  gap: 8px;
+}
+.citation-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.citation-list .citation {
+  margin-top: 0;
+}
+.evidence-details summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  user-select: none;
+}
+.evidence-details summary:hover {
+  color: var(--green);
+}
 .claim {
   margin: 10px 0 16px;
 }

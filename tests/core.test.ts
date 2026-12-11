@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Store, type Evidence } from "../server/store.ts";
 import { chunkPages, parseFile } from "../server/ingest.ts";
-import { respond, retrieve, validateClaims } from "../server/rag.ts";
+import { respond, retrieve, validateClaims, validateGeneratedAnswer } from "../server/rag.ts";
 import { isLibraryOverviewRequest, isOverviewRequest, summarize, summarizeLibrary } from "../server/summary.ts";
 import { isHeader } from "../server/table.ts";
 
@@ -304,4 +304,54 @@ test("meta-questions (name, email, phone, degree, employer) and non-table key-va
   } finally {
     if (prior !== undefined) process.env.OLLAMA_URL = prior;
   }
+});
+
+test("grounded answer synthesis guard blocks hallucinated numbers, inversions, and entities", () => {
+  const claim: Evidence = { docId: "g", title: "Guide.pdf", version: 1, page: 1, body: "Meals cost 500 rupees." };
+  const negClaim: Evidence = { docId: "p", title: "Rules.pdf", version: 1, page: 1, body: "Parking is not allowed on Sundays." };
+  const capClaim: Evidence = { docId: "c", title: "Contract.md", version: 1, page: 1, body: "Total aggregate liability shall not exceed fees paid in the preceding 12 months." };
+  const skillsClaim: Evidence = { docId: "s", title: "Resume.pdf", version: 1, page: 1, body: "Databases: MongoDB, MySQL, Redis, Mongoose" };
+
+  assert.equal(
+    validateGeneratedAnswer("Meals cost 500 rupees.", [{ source: claim, text: claim.body, quote: claim.body }], "What do meals cost?"),
+    "Meals cost 500 rupees.",
+  );
+  assert.equal(
+    validateGeneratedAnswer("He knows MongoDB, MySQL, Redis, and Mongoose.", [{ source: skillsClaim, text: skillsClaim.body, quote: skillsClaim.body }], "What databases does he know?"),
+    "He knows MongoDB, MySQL, Redis, and Mongoose.",
+  );
+  assert.equal(
+    validateGeneratedAnswer("No, parking is not allowed on Sundays.", [{ source: negClaim, text: negClaim.body, quote: negClaim.body }], "Is parking allowed on Sundays?"),
+    "No, parking is not allowed on Sundays.",
+  );
+
+  // Hallucinated number
+  assert.equal(
+    validateGeneratedAnswer("Meals cost 700 rupees.", [{ source: claim, text: claim.body, quote: claim.body }], "What do meals cost?"),
+    undefined,
+  );
+  // Flipped polarity
+  assert.equal(
+    validateGeneratedAnswer("Meals do not cost 500 rupees.", [{ source: claim, text: claim.body, quote: claim.body }], "What do meals cost?"),
+    undefined,
+  );
+  assert.equal(
+    validateGeneratedAnswer("Parking is allowed on Sundays.", [{ source: negClaim, text: negClaim.body, quote: negClaim.body }], "Is parking allowed on Sundays?"),
+    undefined,
+  );
+  // Passive inversion on "not exceed"
+  assert.equal(
+    validateGeneratedAnswer("Liability cap is not exceeded by fees paid in the preceding 12 months.", [{ source: capClaim, text: capClaim.body, quote: capClaim.body }], "What is the liability cap?"),
+    undefined,
+  );
+  // Hallucinated proper noun / tech name
+  assert.equal(
+    validateGeneratedAnswer("He knows MongoDB and PostgreSQL.", [{ source: skillsClaim, text: skillsClaim.body, quote: skillsClaim.body }], "What databases does he know?"),
+    undefined,
+  );
+  // Mock JSON echo rejected
+  assert.equal(
+    validateGeneratedAnswer('{"claims":[{"source":1,"unit":1}]}', [{ source: claim, text: claim.body, quote: claim.body }], "What do meals cost?"),
+    undefined,
+  );
 });

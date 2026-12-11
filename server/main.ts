@@ -6,7 +6,7 @@ import { scrypt, randomBytes, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { Store, Problem } from "./store.ts";
 import { parseFile } from "./ingest.ts";
-import { respond, retrieve } from "./rag.ts";
+import { respond, retrieve, synthesizeAnswer } from "./rag.ts";
 import { isLibraryOverviewRequest, isOverviewRequest, summarize, summarizeLibrary } from "./summary.ts";
 
 const data = process.env.DATA_DIR ?? "data";
@@ -211,7 +211,7 @@ app.post("/api/chat", async (req, res) => {
         /\b(it|its|that|those|they|them|their|also|too)\b/i.test(q));
     const scope = doc ?? (overview && documents.length === 1 ? documents[0].id : undefined);
     const passages = store.passages(owner, scope);
-    const result = overview
+    let result = overview
       ? scope
         ? summarize(passages)
         : summarizeLibrary(passages)
@@ -220,6 +220,10 @@ app.post("/api/chat", async (req, res) => {
           retrieve(followup ? q + " " + previous : q, passages),
           followup ? previous : "",
         );
+    if (overview && result.mode === "summary" && result.claims.length) {
+      const answer = await synthesizeAnswer(q, result.claims);
+      if (answer) result = { ...result, answer };
+    }
     // Every document write increments its owner's revision in the same
     // transaction. Check the authenticated snapshot after inference and send
     // synchronously, without yielding between the check and serialization.
