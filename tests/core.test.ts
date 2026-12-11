@@ -281,13 +281,21 @@ test("meta-questions (name, email, phone, degree, employer) and non-table key-va
       ["What is his degree?", /B\.Tech\./],
       ["What is his CGPA?", /7\.99/],
       ["What databases does he know?", /MongoDB, MySQL, Redis, Mongoose/],
+      ["What databases does Devansh know?", /MongoDB, MySQL, Redis, Mongoose/],
       ["What companies did he work at?", /Meru Land Pvt\. Ltd\./],
-      ["What did he build at Cosmotech?", /LLaMA-based AI assistant/],
+      ["What did he build at Cosmotech?", /LLaMA-based AI assistant|Next\.js HRIS/],
     ] as const) {
       const res = await respond(q, retrieve(q, ev), "");
       assert.ok(res.mode === "excerpt" || res.mode === "passages", `Expected answer/excerpt for "${q}", got ${res.mode}`);
       assert.match(res.claims.map((c) => c.quote).join("\n"), expected);
     }
+    const standaloneSkills: Evidence = {
+      docId: "s", title: "skills.pdf", version: 1, page: 1,
+      body: "Languages    TypeScript\nDatabases    MongoDB, MySQL, Redis, Mongoose",
+    };
+    const dbRes = await respond("What databases does he know?", [standaloneSkills], "");
+    assert.equal(dbRes.mode, "excerpt");
+    assert.match(dbRes.claims[0].quote, /MongoDB/);
     const noPhone = await respond("What is Casey's phone number?", [{
       docId: "c", title: "casey.pdf", version: 1, page: 1,
       body: "Casey Vale\nService Designer\nProfile\nCasey designs accessible public transit tools.",

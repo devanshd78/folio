@@ -151,6 +151,8 @@ const questionWording = new Set([
   "kind",
   "type",
   "sort",
+  "know",
+  "use",
 ]);
 function stem(word: string): string {
   if (Object.hasOwn(aliases, word)) return aliases[word];
@@ -336,7 +338,7 @@ function impliedByUnit(key: string, unitTokens: Set<string>): boolean {
   if (key === "penalty" && (unitTokens.has("interest") || unitTokens.has("fee"))) return true;
   if ((key === "end" || key === "ends") && unitTokens.has("terminate")) return true;
   if (key === "work" && (unitTokens.has("experience") || unitTokens.has("project"))) return true;
-  if (key === "know" && (unitTokens.has("skill") || unitTokens.has("experience") || unitTokens.has("proficient"))) return true;
+  if (key === "build" && unitTokens.has("develop")) return true;
   if ((key === "spend" || key === "rate" || key === "cost") &&
       (unitTokens.has("limit") || unitTokens.has("fee") || unitTokens.has("cost"))) return true;
   return false;
@@ -373,7 +375,7 @@ function coversTokens(
   const matchedReal = contentKeys.filter((t) => unitTokens.has(t) || impliedByUnit(t, unitTokens));
   if (matchedReal.length === 0) return false;
   if (contentKeys.length === 1 && missing.includes("long")) return false;
-  if (matchedReal.length === 1 && missing.some((m) => questionWording.has(m)) && keys.length > 2) return false;
+  if (matchedReal.length === 1 && missing.includes("long") && keys.length > 2) return false;
   return true;
 }
 
