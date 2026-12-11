@@ -71,7 +71,7 @@ export function retrieve(question: string, passages: Evidence[]) {
     .slice(0, 6)
     .map((x) => x.p);
 }
-export type Claim = { text: string; source: Evidence; quote: string };
+export type Claim = { text: string; source: Evidence; quote: string; section?: string };
 function evidenceUnits(source: Evidence): Claim[] {
   const lines = source.body.split("\n");
   const [header, ...rows] = lines;
@@ -139,7 +139,7 @@ const selectionSchema = {
   additionalProperties: false,
 };
 export type Result = {
-  mode: "answer" | "excerpt" | "passages" | "abstain";
+  mode: "answer" | "excerpt" | "passages" | "abstain" | "summary";
   claims: Claim[];
 };
 // A deployment configuration error must never send a private passage to a

@@ -136,6 +136,18 @@ async function api<T>(
 function message(e: unknown) {
   return e instanceof Error ? e.message : "Something went wrong.";
 }
+function SummaryCoverage({ claims, documents }: { claims: Claim[]; documents: DocumentInfo[] }) {
+  const source = claims[0]?.source;
+  if (!source) return null;
+  const doc = documents.find((d) => d.id === source.docId && d.version === source.version);
+  const pages = new Set(claims.map((c) => c.source.page)).size;
+  return (
+    <p className="summary-coverage">
+      Selected excerpts from <strong>{source.title}</strong>
+      {doc && <> · {pages} of {doc.pages} {doc.pages === 1 ? "page" : "pages"} cited</>}
+    </p>
+  );
+}
 type DocumentPage = {
   page: number;
   pages: number;
@@ -594,9 +606,8 @@ function Workspace({
       setBusy("");
     }
   }
-  async function ask(e: FormEvent) {
-    e.preventDefault();
-    const q = question.trim();
+  async function ask(input: string) {
+    const q = input.trim();
     if (!q || asking || busy || !space.documents.length) return;
     const nonce = ++request.current;
     setError("");
@@ -805,6 +816,9 @@ function Workspace({
                     {turn.mode === "excerpt" && (
                       <small>Exact source excerpt</small>
                     )}
+                    {turn.mode === "summary" && (
+                      <SummaryCoverage claims={turn.claims} documents={space.documents} />
+                    )}
                     {turn.mode === "passages" && (
                       <p>
                         Several passages match. I couldn’t determine a single
@@ -813,6 +827,9 @@ function Workspace({
                     )}
                     {turn.claims.map((c, j) => (
                       <div className="claim" key={j}>
+                        {turn.mode === "summary" && c.section && c.section !== turn.claims[j - 1]?.section && (
+                          <h3 className="summary-section">{c.section}</h3>
+                        )}
                         {c.text && !c.text.includes("\n") ? <p>{c.text}</p> : <pre>{c.text || c.quote}</pre>}
                         <button
                           className="citation"
@@ -844,7 +861,10 @@ function Workspace({
           <div className="feedback" aria-live="polite">
             {error ? <span className="error">{error}</span> : busy || status}
           </div>
-          <form onSubmit={ask}>
+          <form onSubmit={(e) => {
+            e.preventDefault();
+            void ask(question);
+          }}>
             <label htmlFor="question" className="sr-only">
               Question
             </label>
@@ -878,7 +898,17 @@ function Workspace({
               <Icon name="arrow" />
             </button>
           </form>
-          <small>Scope · {current?.title ?? "All documents"}</small>
+          <div className="composer-scope">
+            <small>Scope · {current?.title ?? "All documents"}</small>
+            {(current || space.documents.length === 1) && (
+              <button
+                disabled={asking || !!busy}
+                onClick={() => void ask("Summarize this document.")}
+              >
+                Summarize this document
+              </button>
+            )}
+          </div>
         </div>
       </section>
       {source && (

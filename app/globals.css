@@ -527,9 +527,33 @@ h2,
   color: var(--green);
   min-height: 22px;
 }
-.composer small {
-  display: block;
+.composer-scope {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
   margin-top: 7px;
+}
+.composer-scope small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.composer-scope button {
+  flex-shrink: 0;
+  color: var(--green);
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.summary-coverage {
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.summary-section {
+  margin: 16px 0 4px;
+  font-weight: 600;
 }
 .chat-inner article {
   padding: 32px 0;

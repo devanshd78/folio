@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { Store, Problem } from "./store.ts";
 import { parseFile } from "./ingest.ts";
 import { respond, retrieve } from "./rag.ts";
+import { isOverviewRequest, summarize } from "./summary.ts";
 
 const data = process.env.DATA_DIR ?? "data";
 mkdirSync(data, { recursive: true });
@@ -172,11 +173,15 @@ app.post("/api/chat", async (req, res) => {
   if (typeof q !== "string" || !q.trim() || q.length > 1000)
     throw new Problem(400, "Ask a question of 1–1,000 characters.");
   const doc = req.body?.docId;
+  const overview = isOverviewRequest(q);
+  const documents = doc != null || overview ? store.list(owner) : [];
   if (
     doc != null &&
-    (typeof doc !== "string" || !store.list(owner).some((d) => d.id === doc))
+    (typeof doc !== "string" || !documents.some((d) => d.id === doc))
   )
     throw new Problem(404, "Document unavailable.");
+  if (overview && doc == null && documents.length > 1)
+    throw new Problem(400, "Select one document in your library to summarize it.");
   if (generating.has(owner) || generating.size >= 4)
     throw new Problem(
       429,
@@ -191,11 +196,15 @@ app.post("/api/chat", async (req, res) => {
         : "";
     const followup =
       previous && /\b(it|that|those|they|also|them|this)\b|^and\b/i.test(q);
-    const passages = retrieve(
-      followup ? q + " " + previous : q,
-      store.passages(owner, doc),
-    );
-    const result = await respond(q, passages, followup ? previous : "");
+    const scope = doc ?? (overview ? documents[0]?.id : undefined);
+    const passages = store.passages(owner, scope);
+    const result = overview
+      ? summarize(passages)
+      : await respond(
+          q,
+          retrieve(followup ? q + " " + previous : q, passages),
+          followup ? previous : "",
+        );
     // Every document write increments its owner's revision in the same
     // transaction. Check the authenticated snapshot after inference and send
     // synchronously, without yielding between the check and serialization.

@@ -215,6 +215,50 @@ test(
     await expectStatus(alice.page(id, 2), 404);
     assert.equal((await bob.workspace()).documents.length, 1);
 
+    await t.test("whole-document résumé requests use the selected current source", async () => {
+      const prompt = "Give me a summary of document";
+      assert.equal((await readJson(alice.ask(prompt))).mode, "abstain");
+      const file = await readFile("tests/fixtures/synthetic-resume.pdf");
+      const cv = (await readJson(alice.upload("resume.pdf", file), 201)).id;
+      for (const scope of [undefined, cv]) {
+        const summary = await readJson(alice.ask(prompt, scope));
+        assert.equal(summary.mode, "summary");
+        assert.ok(summary.claims.length >= 2);
+        const pages = new Set<number>();
+        for (const claim of summary.claims) {
+          assert.equal(claim.source.docId, cv);
+          assert.equal(claim.source.version, 1);
+          assert.ok(claim.source.body.includes(claim.quote));
+          pages.add(claim.source.page);
+        }
+        assert.deepEqual([...pages].sort(), [1, 2]);
+        assert.match(JSON.stringify(summary.claims), /Northhaven|Casey|transit/);
+        assert.doesNotMatch(JSON.stringify(summary.claims), /pesos/);
+      }
+      await expectStatus(bob.ask(prompt, cv), 404);
+      const unrelated = (await readJson(alice.upload("other.txt", "Saffron inventory is checked weekly."), 201)).id;
+      const ambiguous = await readJson(alice.ask(prompt), 400);
+      assert.match(ambiguous.error, /select one document/i);
+      const selected = await readJson(alice.ask("Summarize this document.", cv));
+      assert.equal(selected.mode, "summary");
+      assert.doesNotMatch(JSON.stringify(selected.claims), /Saffron|pesos/);
+
+      const currentCV = "Jordan Wren coordinates marine surveys.\n\nJordan leads seasonal shoreline mapping.";
+      await expectStatus(alice.replace(cv, 1, "current-resume.txt", currentCV), 200);
+      const revised = await readJson(alice.ask(prompt, cv));
+      assert.equal(revised.mode, "summary");
+      assert.ok(revised.claims.length > 0);
+      for (const claim of revised.claims) {
+        assert.equal(claim.source.version, 2);
+        assert.equal(claim.source.docId, cv);
+        assert.ok(currentCV.includes(claim.quote));
+      }
+      await expectStatus(alice.remove(cv, 2), 204);
+      await expectStatus(alice.ask(prompt, cv), 404);
+      await expectStatus(alice.remove(unrelated, 1), 204);
+      assert.deepEqual((await readJson(alice.ask(prompt))).claims, []);
+    });
+
     // Check a PDF table with the binary upload, preview and chat routes used by the UI.
     offline = true;
     const pdf = await readFile("examples/Fieldwork-handbook-v1.pdf");
