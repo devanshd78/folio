@@ -1,6 +1,6 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { FormEvent, ChangeEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { FormEvent, ChangeEvent, ReactNode } from "react";
 import type { DocumentInfo } from "../server/store";
 import type { Result, Claim } from "../server/rag";
 
@@ -63,6 +63,35 @@ function Brand() {
     </span>
   );
 }
+function Modal({
+  titleId,
+  onDismiss,
+  children,
+}: {
+  titleId: string;
+  onDismiss: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      className="modal"
+      aria-labelledby={titleId}
+      onCancel={(e) => {
+        e.preventDefault();
+        onDismiss();
+      }}
+    >
+      <div className="modal-box">{children}</div>
+    </dialog>
+  );
+}
 class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -74,6 +103,7 @@ async function api<T>(
   path: string,
   method = "GET",
   body?: unknown,
+  workspaceEmail?: string,
 ): Promise<T> {
   const file = body instanceof File;
   const response = await fetch("/api/" + path, {
@@ -81,6 +111,9 @@ async function api<T>(
     cache: "no-store",
     headers: {
       "X-Folio-Request": "1",
+      ...(workspaceEmail && {
+        "X-Folio-Workspace": encodeURIComponent(workspaceEmail),
+      }),
       ...(body
         ? {
             "Content-Type": file
@@ -102,6 +135,98 @@ async function api<T>(
 }
 function message(e: unknown) {
   return e instanceof Error ? e.message : "Something went wrong.";
+}
+type DocumentPage = {
+  page: number;
+  pages: number;
+  version: number;
+  passages: string[];
+};
+function PageReader({
+  document,
+  initialPage,
+  email,
+  onDismiss,
+  refresh,
+}: {
+  document: DocumentInfo;
+  initialPage: number;
+  email: string;
+  onDismiss: () => void;
+  refresh: () => Promise<Space | null>;
+}) {
+  const [page, setPage] = useState(initialPage);
+  const [content, setContent] = useState<DocumentPage | null>(null);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setContent(null);
+    setError("");
+    async function readPage() {
+      try {
+        const result = await api<DocumentPage>(
+          `documents/${document.id}/pages/${page}?version=${document.version}`,
+          "GET",
+          undefined,
+          email,
+        );
+        if (active) setContent(result);
+      } catch (e) {
+        if (!active) return;
+        setError(message(e));
+        if (e instanceof ApiError && [401, 404, 409].includes(e.status)) {
+          try {
+            await refresh();
+          } catch (refreshError) {
+            if (active) setError(message(refreshError));
+          }
+        }
+      }
+    }
+    void readPage();
+    return () => {
+      active = false;
+    };
+  }, [document.id, document.version, email, page, attempt, refresh]);
+  return (
+    <Modal titleId="reader-title" onDismiss={onDismiss}>
+      <button className="dismiss" autoFocus aria-label="Close document preview" onClick={onDismiss}>
+        <Icon name="close" />
+      </button>
+      <div className="kicker">EXTRACTED TEXT</div>
+      <h2 id="reader-title">{document.title}</h2>
+      <label className="page-jump">
+        Page
+        <select value={page} onChange={(e) => setPage(Number(e.target.value))}>
+          {Array.from({ length: document.pages }, (_, i) => (
+            <option key={i + 1} value={i + 1}>{i + 1}</option>
+          ))}
+        </select>
+        of {document.pages} · Version {document.version}
+      </label>
+      <div className="page-passages" key={page} aria-busy={!content && !error}>
+        {error ? (
+          <>
+            <p role="alert">{error}</p>
+            <button className="reader-button" onClick={() => setAttempt(attempt + 1)}>Retry</button>
+          </>
+        ) : content?.page === page ? (
+          content.passages.length
+            ? content.passages.map((body, i) => <pre key={i}>{body}</pre>)
+            : <p>This page has no selectable text.</p>
+        ) : <p role="status">Loading page…</p>}
+      </div>
+      <div className="reader-controls">
+        <button className="reader-button" disabled={page === 1} onClick={() => setPage(page - 1)}>
+          Previous page
+        </button>
+        <button className="reader-button" disabled={page === document.pages} onClick={() => setPage(page + 1)}>
+          Next page
+        </button>
+      </div>
+    </Modal>
+  );
 }
 function Auth({ done }: { done: () => Promise<void> }) {
   const [join, setJoin] = useState(true),
@@ -139,16 +264,16 @@ function Auth({ done }: { done: () => Promise<void> }) {
             <em>in conversation.</em>
           </h1>
           <p>Ask a question. Follow the citation back to the page.</p>
-          <div className="paper" aria-label="Example cited document">
+          <figure className="paper" aria-label="Example citation from the Fieldwork handbook">
             <div className="paper-head">
-              <Icon name="pages" /> FIELD NOTES <span>p. 04</span>
+              <Icon name="pages" /> FIELDWORK HANDBOOK <span>p. 02</span>
             </div>
             <div className="inkline" />
             <div className="inkline short" />
-            <div className="highlight">Every answer starts with a source.</div>
+            <blockquote className="highlight">The receipt deadline is 14 days after purchase.</blockquote>
             <div className="inkline" />
             <div className="inkline short" />
-          </div>
+          </figure>
         </div>
         <span className="story-foot">
           <Icon name="lock" size={15} /> Private document workspace
@@ -159,6 +284,8 @@ function Auth({ done }: { done: () => Promise<void> }) {
           <div className="tabs">
             <button
               className={join ? "chosen" : ""}
+              aria-pressed={join}
+              disabled={busy}
               onClick={() => {
                 setJoin(true);
                 setError("");
@@ -168,6 +295,8 @@ function Auth({ done }: { done: () => Promise<void> }) {
             </button>
             <button
               className={!join ? "chosen" : ""}
+              aria-pressed={!join}
+              disabled={busy}
               onClick={() => {
                 setJoin(false);
                 setError("");
@@ -179,7 +308,7 @@ function Auth({ done }: { done: () => Promise<void> }) {
           <h2>{join ? "Create your workspace" : "Welcome back"}</h2>
           <p>
             {join
-              ? "Keep your sources and conversations together."
+              ? "Upload your files and ask questions with page citations."
               : "Sign in to open your documents."}
           </p>
           <form onSubmit={submit}>
@@ -228,14 +357,29 @@ export default function Home() {
   const [space, setSpace] = useState<Space | null>(null),
     [loading, setLoading] = useState(true),
     [startError, setStartError] = useState("");
+  const channel = useRef<BroadcastChannel | null>(null);
+  const nextRead = useRef(0);
+  const appliedRead = useRef(0);
+  const latestSpace = useRef<Space | null>(null);
+  const invalidateReads = useCallback(() => {
+    appliedRead.current = ++nextRead.current;
+    latestSpace.current = null;
+  }, []);
   const refresh = useCallback(async () => {
+    const sequence = ++nextRead.current;
     try {
       const s = await api<Space>("workspace");
+      if (sequence < appliedRead.current) return latestSpace.current;
+      appliedRead.current = sequence;
+      latestSpace.current = s;
       setSpace(s);
       setStartError("");
       return s;
     } catch (e) {
+      if (sequence < appliedRead.current) return latestSpace.current;
       if (e instanceof ApiError && e.status === 401) {
+        appliedRead.current = sequence;
+        latestSpace.current = null;
         setSpace(null);
         setStartError("");
         return null;
@@ -254,7 +398,30 @@ export default function Home() {
   }, [refresh]);
   useEffect(() => {
     void load();
-  }, [load]);
+    if (!("BroadcastChannel" in window)) return;
+    const updates = new BroadcastChannel("folio-workspace");
+    channel.current = updates;
+    updates.onmessage = () => {
+      invalidateReads();
+      void load();
+    };
+    return () => {
+      channel.current = null;
+      updates.close();
+    };
+  }, [load, invalidateReads]);
+  const afterChange = async () => {
+    invalidateReads();
+    channel.current?.postMessage("refresh");
+    try {
+      await refresh();
+    } catch (e) {
+      latestSpace.current = null;
+      setSpace(null);
+      setStartError(message(e));
+      throw e;
+    }
+  };
   if (loading || startError)
     return (
       <main className="startup">
@@ -269,22 +436,16 @@ export default function Home() {
         )}
       </main>
     );
-  if (!space)
-    return (
-      <Auth
-        done={async () => {
-          await refresh();
-        }}
-      />
-    );
+  if (!space) return <Auth done={afterChange} />;
   return (
     <Workspace
       key={space.email}
       space={space}
       refresh={refresh}
+      afterChange={afterChange}
       logout={async () => {
-        await api("auth/logout", "POST");
-        await refresh();
+        await api("auth/logout", "POST", undefined, space.email);
+        await afterChange();
       }}
     />
   );
@@ -292,38 +453,45 @@ export default function Home() {
 function Workspace({
   space,
   refresh,
+  afterChange,
   logout,
 }: {
   space: Space;
   refresh: () => Promise<Space | null>;
+  afterChange: () => Promise<void>;
   logout: () => Promise<void>;
 }) {
   const [scope, setScope] = useState(""),
     [turns, setTurns] = useState<Turn[]>([]),
     [question, setQuestion] = useState(""),
-    [asking, setAsking] = useState(false);
+    [pendingQuestion, setPendingQuestion] = useState("");
+  const asking = Boolean(pendingQuestion);
   const [source, setSource] = useState<Claim | null>(null),
     [busy, setBusy] = useState(""),
     [error, setError] = useState(""),
     [status, setStatus] = useState("");
   const [deleting, setDeleting] = useState<DocumentInfo | null>(null),
     [mobile, setMobile] = useState(false);
+  const [preview, setPreview] = useState<{ doc: DocumentInfo; page: number } | null>(null);
   const upload = useRef<HTMLInputElement>(null),
     replace = useRef<DocumentInfo | null>(null),
     bottom = useRef<HTMLDivElement>(null),
     revision = useRef(space.revision),
     request = useRef(0);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (revision.current !== space.revision) {
       revision.current = space.revision;
       request.current++;
-      setAsking(false);
+      setPendingQuestion("");
+      if (asking)
+        setStatus("Your documents changed. Send the question again for current evidence.");
       setTurns([]);
       setSource(null);
       setDeleting(null);
+      setPreview(null);
       if (scope && !space.documents.some((d) => d.id === scope)) setScope("");
     }
-  }, [space, scope]);
+  }, [space, scope, asking]);
   useEffect(() => {
     let live = true;
     const poll = () => {
@@ -331,21 +499,21 @@ function Workspace({
     };
     const id = setInterval(poll, 6000);
     window.addEventListener("focus", poll);
+    window.addEventListener("pageshow", poll);
     return () => {
       live = false;
       clearInterval(id);
       window.removeEventListener("focus", poll);
+      window.removeEventListener("pageshow", poll);
     };
   }, [refresh]);
   useEffect(() => {
-    bottom.current?.scrollIntoView({ block: "nearest" });
+    if (turns.length || asking) bottom.current?.scrollIntoView({ block: "nearest" });
   }, [turns, asking]);
   useEffect(() => {
     const escape = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setMobile(false);
-        setSource(null);
-        setDeleting(null);
       }
     };
     window.addEventListener("keydown", escape);
@@ -354,17 +522,24 @@ function Workspace({
   function choose(s: string) {
     if (s !== scope) {
       request.current++;
-      setAsking(false);
+      setPendingQuestion("");
       setScope(s);
       setTurns([]);
       setSource(null);
       setQuestion("");
+      setError("");
+      setStatus("");
     }
     setMobile(false);
   }
   function pick(d: DocumentInfo | null) {
     replace.current = d;
     upload.current?.click();
+  }
+  async function handleFailure(e: unknown) {
+    setError(message(e));
+    if (e instanceof ApiError && (e.status === 401 || e.status === 409))
+      await refresh().catch((err) => setError(message(err)));
   }
   async function add(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -387,12 +562,13 @@ function Workspace({
           (old ? "&version=" + old.version : ""),
         old ? "PUT" : "POST",
         file,
+        space.email,
       );
-      await refresh();
+      await afterChange();
       setStatus(old ? "New version indexed." : "Document ready.");
       setMobile(false);
     } catch (e) {
-      setError(message(e));
+      await handleFailure(e);
     } finally {
       setBusy("");
       replace.current = null;
@@ -406,12 +582,14 @@ function Workspace({
       await api(
         "documents/" + deleting.id + "?version=" + deleting.version,
         "DELETE",
+        undefined,
+        space.email,
       );
-      await refresh();
+      await afterChange();
       setDeleting(null);
       setStatus("Document deleted.");
     } catch (e) {
-      setError(message(e));
+      await handleFailure(e);
     } finally {
       setBusy("");
     }
@@ -419,26 +597,49 @@ function Workspace({
   async function ask(e: FormEvent) {
     e.preventDefault();
     const q = question.trim();
-    if (!q || asking) return;
+    if (!q || asking || busy || !space.documents.length) return;
     const nonce = ++request.current;
     setError("");
     setStatus("");
-    setAsking(true);
+    setPendingQuestion(q);
     try {
-      const result = await api<Result & { revision: number }>("chat", "POST", {
-        question: q,
-        docId: scope || undefined,
-        previous: turns.at(-1)?.question,
-      });
+      const result = await api<Result & { revision: number }>(
+        "chat",
+        "POST",
+        { question: q, docId: scope || undefined, previous: turns.at(-1)?.question },
+        space.email,
+      );
       const current = await refresh();
-      if (nonce === request.current && result.revision === current?.revision) {
+      if (nonce !== request.current) return;
+      if (
+        current?.email === space.email &&
+        result.revision === current.revision &&
+        result.revision === space.revision
+      ) {
         setTurns((t) => [...t, { ...result, question: q }]);
-        setQuestion("");
+        setQuestion((draft) => draft.trim() === q ? "" : draft);
+      } else {
+        setStatus("Your workspace changed. Send the question again for current evidence.");
       }
     } catch (e) {
-      setError(message(e));
+      if (nonce === request.current) await handleFailure(e);
     } finally {
-      if (nonce === request.current) setAsking(false);
+      if (nonce === request.current) setPendingQuestion("");
+    }
+  }
+  async function inspect(c: Claim) {
+    const selection = request.current;
+    try {
+      const latest = await refresh();
+      if (selection !== request.current || latest?.email !== space.email) return;
+      if (latest.revision !== space.revision ||
+          !latest.documents.some((d) => d.id === c.source.docId && d.version === c.source.version)) {
+        setStatus("This source changed. Ask again to see current evidence.");
+        return;
+      }
+      setSource(c);
+    } catch (e) {
+      await handleFailure(e);
     }
   }
   const current = space.documents.find((d) => d.id === scope);
@@ -507,7 +708,10 @@ function Workspace({
                   aria-label={"Delete " + d.title}
                   title="Delete"
                   disabled={!!busy}
-                  onClick={() => setDeleting(d)}
+                  onClick={() => {
+                    setError("");
+                    setDeleting(d);
+                  }}
                 >
                   <Icon name="trash" size={14} />
                 </button>
@@ -528,7 +732,7 @@ function Workspace({
           <button
             aria-label="Sign out"
             title="Sign out"
-            onClick={() => void logout().catch((e) => setError(message(e)))}
+            onClick={() => void logout().catch(handleFailure)}
           >
             <Icon name="exit" />
           </button>
@@ -546,13 +750,18 @@ function Workspace({
           <span>Workspace</span>
           <span className="slash">/</span>
           <strong>{current?.title ?? "All documents"}</strong>
+          {current && (
+            <button className="reader-button" onClick={() => setPreview({ doc: current, page: 1 })}>
+              <Icon name="pages" size={15} /> Read pages
+            </button>
+          )}
           <span className="private">
             <Icon name="lock" size={14} /> Private
           </span>
         </header>
         <div className="scroll">
           <div className="chat-inner">
-            {!turns.length && (
+            {!turns.length && !asking && (
               <div className="welcome">
                 <span className="welcome-icon">
                   <Icon name="book" size={32} />
@@ -566,7 +775,7 @@ function Workspace({
                 <p>
                   {space.documents.length
                     ? "Ask a question and inspect the passages behind the answer."
-                    : "Upload a PDF, Markdown, or text file to ask your first question."}
+                    : "Upload a PDF with selectable text, a Markdown file, or a text file up to 10 MB."}
                 </p>
                 {!space.documents.length && (
                   <button
@@ -598,16 +807,16 @@ function Workspace({
                     )}
                     {turn.mode === "passages" && (
                       <p>
-                        The answer model is unavailable. These passages matched
-                        your question.
+                        Several passages match. I couldn’t determine a single
+                        answer from this evidence.
                       </p>
                     )}
                     {turn.claims.map((c, j) => (
                       <div className="claim" key={j}>
-                        {c.text ? <p>{c.text}</p> : <pre>{c.quote}</pre>}
+                        {c.text && !c.text.includes("\n") ? <p>{c.text}</p> : <pre>{c.text || c.quote}</pre>}
                         <button
                           className="citation"
-                          onClick={() => setSource(c)}
+                          onClick={() => void inspect(c)}
                         >
                           <Icon name="quote" size={13} />
                           {c.source.title} · p. {c.source.page} · v
@@ -619,7 +828,15 @@ function Workspace({
                 )}
               </article>
             ))}
-            {asking && <p role="status">Searching your documents…</p>}
+            {asking && (
+              <article>
+                <div className="speaker">YOU</div>
+                <h2>{pendingQuestion}</h2>
+                <p role="status" className="answer-label">
+                  <Icon name="book" size={16} /> Searching your documents…
+                </p>
+              </article>
+            )}
             <div ref={bottom} />
           </div>
         </div>
@@ -656,7 +873,7 @@ function Workspace({
             <button
               className="send"
               aria-label="Send question"
-              disabled={!question.trim() || asking || !!busy}
+              disabled={!space.documents.length || !question.trim() || asking || !!busy}
             >
               <Icon name="arrow" />
             </button>
@@ -665,8 +882,7 @@ function Workspace({
         </div>
       </section>
       {source && (
-        <dialog open className="modal">
-          <div className="modal-box evidence">
+        <Modal titleId="source-title" onDismiss={() => setSource(null)}>
             <button
               className="dismiss"
               autoFocus
@@ -676,7 +892,7 @@ function Workspace({
               <Icon name="close" />
             </button>
             <div className="kicker">SOURCE EVIDENCE</div>
-            <h2>{source.source.title}</h2>
+            <h2 id="source-title">{source.source.title}</h2>
             <small>
               Page {source.source.page} · Version {source.source.version}
             </small>
@@ -690,18 +906,37 @@ function Workspace({
                 source.source.body.indexOf(source.quote) + source.quote.length,
               )}
             </pre>
-          </div>
-        </dialog>
+            <button
+              className="reader-button mt-4"
+              onClick={() => {
+                const doc = space.documents.find((d) => d.id === source.source.docId);
+                if (doc) {
+                  setSource(null);
+                  setPreview({ doc, page: source.source.page });
+                }
+              }}
+            >
+              <Icon name="pages" size={15} /> Read page
+            </button>
+        </Modal>
+      )}
+      {preview && (
+        <PageReader
+          document={preview.doc}
+          initialPage={preview.page}
+          email={space.email}
+          onDismiss={() => setPreview(null)}
+          refresh={refresh}
+        />
       )}
       {deleting && (
-        <dialog open className="modal">
-          <div className="modal-box">
-            <div className="kicker">DOCUMENT LIBRARY</div>
-            <h2>Delete this document?</h2>
+        <Modal titleId="delete-title" onDismiss={() => setDeleting(null)}>
+            <h2 id="delete-title">Delete this document?</h2>
             <p>
               “{deleting.title}” and its indexed passages will be permanently
               removed.
             </p>
+            {error && <p className="error" role="alert">{error}</p>}
             <div className="modal-actions">
               <button autoFocus onClick={() => setDeleting(null)}>
                 Cancel
@@ -710,8 +945,7 @@ function Workspace({
                 Delete document
               </button>
             </div>
-          </div>
-        </dialog>
+        </Modal>
       )}
     </main>
   );
