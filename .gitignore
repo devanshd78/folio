@@ -6,4 +6,5 @@ data/
 *.tsbuildinfo
 .playwright/
 folio-history.bundle
+folio-submission.bundle
 
