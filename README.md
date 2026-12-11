@@ -58,7 +58,7 @@ npm run check
 npm run build
 ```
 
-The [HTTP integration test](tests/http.test.ts) creates two isolated accounts, uploads real files, exercises the same API routes as the browser, tests single-doc and multi-doc summaries, and uses a controlled mock model to hold inference in flight across document replacement, deletion, and sign-out (including slow `Expect: 100-continue` upload revocation). [tests/core.test.ts](tests/core.test.ts) covers multi-tenant isolation, table header retention, wrapped rows, entity/qualifier gating, overview detection, and loopback inference enforcement. [tests/pdf.test.ts](tests/pdf.test.ts) verifies both PDF handbook versions and long-line chunking.
+The [HTTP integration test](tests/http.test.ts) creates two isolated accounts, uploads real files, exercises the same API routes as the browser, tests single-doc and multi-doc summaries, and uses a controlled mock model to hold inference in flight across document replacement, deletion, and sign-out (including slow `Expect: 100-continue` upload revocation). [tests/core.test.ts](tests/core.test.ts) covers multi-tenant isolation, table header retention, wrapped rows, entity/qualifier gating, plain-language paraphrases, overview detection, and loopback inference enforcement. [tests/pdf.test.ts](tests/pdf.test.ts) verifies both PDF handbook versions and long-line chunking (14 automated tests total).
 
 The Docker Compose stack was also exercised end-to-end against live `qwen2.5:1.5b` via Playwright Chromium across signup, drag-and-drop/file upload, PDF table lookup, follow-ups, unsupported-question refusal, `v1` -> `v2` replacement, citation inspection, `PageReader`, library summaries, second-account privacy isolation, and deletion.
 

@@ -196,3 +196,52 @@ test("overview intent detection and long-sentence / multi-doc summaries", () => 
   assert.equal(lib.mode, "summary");
   assert.equal(new Set(lib.claims.map((c) => c.source.docId)).size, 2);
 });
+
+test("plain-language paraphrases, contract clauses, and header context pass while missing entities/qualifiers fail", () => {
+  const handbook: Evidence[] = [
+    { docId: "h", title: "Fieldwork-handbook-v1.pdf", version: 1, page: 1, body: "Fieldwork handbook\nTravel and reimbursement\nThis handbook applies to approved research travel." },
+    { docId: "h", title: "Fieldwork-handbook-v1.pdf", version: 1, page: 2, body: "Expense claims\nThe receipt deadline is 14 days after purchase." },
+    { docId: "h", title: "Fieldwork-handbook-v1.pdf", version: 1, page: 2, body: "City    Nightly hotel limit\nDelhi    INR 4,500\nPune    INR 3,500" },
+  ];
+  assert.match(
+    validateClaims([{ source: 2, unit: 1 }], handbook, "When do I need to submit my receipts?")[0].quote,
+    /14 days/,
+  );
+  assert.match(
+    validateClaims([{ source: 2, unit: 1 }], handbook, "How soon after buying something must receipts be turned in?")[0].quote,
+    /14 days/,
+  );
+  assert.match(
+    validateClaims([{ source: 3, unit: 1 }], handbook, "What is the maximum hotel rate in Delhi?")[0].quote,
+    /4,500/,
+  );
+  assert.match(
+    validateClaims([{ source: 3, unit: 1 }], handbook, "How much can I spend on a hotel in Delhi?")[0].quote,
+    /4,500/,
+  );
+  assert.deepEqual(
+    validateClaims([{ source: 3, unit: 1 }], handbook, "What is the hotel limit for Mumbai?"),
+    [],
+  );
+
+  const contract: Evidence[] = [{
+    docId: "c", title: "vendor-agreement.md", version: 1, page: 1,
+    body: [
+      "# Software Services Agreement",
+      "## Payment Terms",
+      "Client shall pay all undisputed invoices within thirty (30) days of receipt.",
+      "Late balances accrue interest at 1.5% per month.",
+      "## Termination",
+      "Either party may terminate this agreement for convenience with 60 days prior written notice.",
+      "Upon termination, Provider will return or destroy all Customer confidential data within 10 business days.",
+      "## Liability",
+      "Total aggregate liability under this contract shall not exceed fees paid in the preceding 12 months.",
+    ].join("\n"),
+  }];
+  assert.match(validateClaims([{ source: 1, unit: 1 }], contract, "How long do I have to pay an invoice?")[0].quote, /thirty \(30\) days/);
+  assert.match(validateClaims([{ source: 1, unit: 2 }], contract, "What is the penalty for late payment?")[0].quote, /1\.5% per month/);
+  assert.match(validateClaims([{ source: 1, unit: 3 }], contract, "How much notice is needed to cancel the contract?")[0].quote, /60 days/);
+  assert.match(validateClaims([{ source: 1, unit: 4 }], contract, "What happens to customer data when the contract ends?")[0].quote, /10 business days/);
+  assert.match(validateClaims([{ source: 1, unit: 5 }], contract, "What is the liability cap?")[0].quote, /12 months/);
+  assert.deepEqual(validateClaims([{ source: 1, unit: 1 }], contract, "Who is the CEO of the company?"), []);
+});
