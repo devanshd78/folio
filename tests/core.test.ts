@@ -4,6 +4,7 @@ import { Store, type Evidence } from "../server/store.ts";
 import { chunkPages, parseFile } from "../server/ingest.ts";
 import { respond, retrieve, validateClaims } from "../server/rag.ts";
 import { isLibraryOverviewRequest, isOverviewRequest, summarize, summarizeLibrary } from "../server/summary.ts";
+import { isHeader } from "../server/table.ts";
 
 test("tenant boundaries, version preconditions and cascading deletion", () => {
   const s = new Store(":memory:");
@@ -244,4 +245,55 @@ test("plain-language paraphrases, contract clauses, and header context pass whil
   assert.match(validateClaims([{ source: 1, unit: 4 }], contract, "What happens to customer data when the contract ends?")[0].quote, /10 business days/);
   assert.match(validateClaims([{ source: 1, unit: 5 }], contract, "What is the liability cap?")[0].quote, /12 months/);
   assert.deepEqual(validateClaims([{ source: 1, unit: 1 }], contract, "Who is the CEO of the company?"), []);
+});
+
+test("meta-questions (name, email, phone, degree, employer) and non-table key-value skill rows", async () => {
+  assert.equal(isHeader("Languages    TypeScript/JavaScript, Python, Java, C/C++, SQL"), false);
+  const resumeText = [
+    "Devansh Dubey",
+    "Full-Stack Software Engineer | Web, Mobile & AI",
+    "Vrindavan, UP   +91 63960 39675   devanshd78@gmail.com   LinkedIn",
+    "Technical Skills",
+    "Languages    TypeScript/JavaScript, Python, Java, C/C++, SQL",
+    "Databases    MongoDB, MySQL, Redis, Mongoose",
+    "Experience",
+    "Meru Land Pvt. Ltd.    Mar 2025 - Dec 2026",
+    "Full Stack Web Developer",
+    "Cosmotech AI    Sep 2023 - Nov 2024",
+    "Frontend Developer",
+    "Built an interactive LLaMA-based AI assistant prototype.",
+    "Education",
+    "Sharda University    Jul 2020 - May 2024",
+    "B.Tech. in Computer Science and Engineering, AI & ML",
+    "CGPA: 7.99",
+  ].join("\n");
+  const prior = process.env.OLLAMA_URL;
+  delete process.env.OLLAMA_URL;
+  try {
+    const parsed = await parseFile("resume.txt", Buffer.from(resumeText));
+    const ev: Evidence[] = parsed.chunks.map((c, idx) => ({ ...c, seq: idx + 1, docId: "d", title: "resume.txt", version: 1 }));
+    assert.equal(ev.length, 1);
+    for (const [q, expected] of [
+      ["What is name", /Devansh Dubey/],
+      ["What is his name?", /Devansh Dubey/],
+      ["What is his email?", /devanshd78@gmail\.com/],
+      ["What is his phone number?", /\+91 63960 39675/],
+      ["What is his degree?", /B\.Tech\./],
+      ["What is his CGPA?", /7\.99/],
+      ["What databases does he know?", /MongoDB, MySQL, Redis, Mongoose/],
+      ["What companies did he work at?", /Meru Land Pvt\. Ltd\./],
+      ["What did he build at Cosmotech?", /LLaMA-based AI assistant/],
+    ] as const) {
+      const res = await respond(q, retrieve(q, ev), "");
+      assert.ok(res.mode === "excerpt" || res.mode === "passages", `Expected answer/excerpt for "${q}", got ${res.mode}`);
+      assert.match(res.claims.map((c) => c.quote).join("\n"), expected);
+    }
+    const noPhone = await respond("What is Casey's phone number?", [{
+      docId: "c", title: "casey.pdf", version: 1, page: 1,
+      body: "Casey Vale\nService Designer\nProfile\nCasey designs accessible public transit tools.",
+    }], "");
+    assert.equal(noPhone.mode, "abstain");
+  } finally {
+    if (prior !== undefined) process.env.OLLAMA_URL = prior;
+  }
 });

@@ -2,7 +2,7 @@ import type { Evidence } from "./store.ts";
 import { isHeader, tableCells } from "./table.ts";
 
 const stop = new Set(
-  "a an the for of to from on at as are is in and or be by it its with do does did can could should would how what which who when where much many my me i we our tell please file document documents policy say says about according under there that this required have has had need needed needs want wants happen happens happened get gets got go went take takes took something anything everything someone anyone soon they them their theirs those these also too".split(
+  "a an the for of to from on at as are is in and or be by it its with do does did can could should would how what which who when where much many my me i we our tell please file document documents policy say says about according under there that this required have has had need needed needs want wants happen happens happened get gets got go went take takes took something anything everything someone anyone soon he him his she her hers you your yours they them their theirs those these also too person candidate".split(
     " ",
   ),
 );
@@ -91,12 +91,47 @@ const aliases: Record<string, string> = {
   worked: "work",
   working: "work",
   works: "work",
+  built: "build",
+  building: "build",
+  builds: "build",
+  developed: "develop",
+  developing: "develop",
+  develops: "develop",
+  created: "create",
+  creating: "create",
+  creates: "create",
+  designed: "design",
+  designing: "design",
+  designs: "design",
+  graduated: "graduate",
+  graduating: "graduate",
   projects: "project",
   tools: "tool",
   toolkit: "tool",
   toolkits: "tool",
   studied: "study",
   studying: "study",
+  studies: "study",
+  skills: "skill",
+  languages: "language",
+  achievements: "achievement",
+  degrees: "degree",
+  universities: "university",
+  colleges: "college",
+  companies: "company",
+  employers: "employer",
+  knows: "know",
+  knowing: "know",
+  uses: "use",
+  using: "use",
+  used: "use",
+  speaks: "speak",
+  speaking: "speak",
+  spoken: "speak",
+  lives: "live",
+  living: "live",
+  lived: "live",
+  located: "location",
   balances: "balance",
   invoices: "invoice",
 };
@@ -141,18 +176,60 @@ function terms(text: string) {
     .filter((x) => !stop.has(x))
     .map(stem);
 }
+function structuralSignals(text: string, isFirstUnitOfDoc = false): string[] {
+  const tags: string[] = [];
+  if (/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/.test(text)) {
+    tags.push("email", "contact");
+  }
+  if (/(?:\+\d{1,3}[\s.-]?)?(?:\(?\d{3,5}\)?[\s.-]){1,3}\d{3,5}\b/.test(text) &&
+      text.replace(/\D/g, "").length >= 9) {
+    tags.push("phone", "mobile", "number", "contact");
+  }
+  if (/\b(?:B\.?Tech|M\.?Tech|B\.?E|M\.?E|B\.?S|M\.?S|B\.?A|M\.?A|B\.?Sc|M\.?Sc|Ph\.?D|MBA|Bachelor|Master|Doctorate)\b/i.test(text)) {
+    tags.push("degree", "qualification");
+  }
+  if (/\b(?:Pvt\.?\s*Ltd|Ltd\.?|Inc\.?|LLC|Corp\.?|Studio|Technologies)\b/i.test(text) ||
+      /\b(?:19|20)\d{2}\s*[-–—]\s*(?:(?:19|20)\d{2}|present|current)\b/i.test(text)) {
+    tags.push("company", "employer", "job", "work");
+  }
+  if (isFirstUnitOfDoc) {
+    const firstLine = text.split("\n")[0]?.trim() ?? "";
+    if (firstLine && firstLine.length <= 72 && !/[.!?]$/.test(firstLine) && /\p{L}/u.test(firstLine)) {
+      tags.push("__docname");
+    }
+  }
+  return tags;
+}
+function unitTerms(text: string, isFirstUnitOfDoc = false) {
+  return [...terms(text), ...structuralSignals(text, isFirstUnitOfDoc)];
+}
 export function retrieve(question: string, passages: Evidence[]) {
-  const query = [...new Set(terms(question))];
-  if (!query.length || !passages.length) return [];
-  const wanted = new Set(query);
+  const rawQuery = [...new Set(terms(question))];
+  if (!rawQuery.length || !passages.length) return [];
+  const query = rawQuery.map((t) => (t === "name" || t === "title" ? "__docname" : t));
+  const wanted = new Set([...rawQuery, ...query]);
   const freq = new Map<string, number>();
+  const firstPageByDoc = new Map<string, number>();
+  const firstSeqByDoc = new Map<string, number>();
+  for (let idx = 0; idx < passages.length; idx++) {
+    const p = passages[idx];
+    const seq = p.seq ?? idx;
+    const minPage = firstPageByDoc.get(p.docId);
+    const minSeq = firstSeqByDoc.get(p.docId);
+    if (minPage === undefined || p.page < minPage || (p.page === minPage && seq < minSeq!)) {
+      firstPageByDoc.set(p.docId, p.page);
+      firstSeqByDoc.set(p.docId, seq);
+    }
+  }
   const headersByDoc = new Map<string, Set<string>>();
   for (const p of passages) {
     if (!headersByDoc.has(p.docId)) headersByDoc.set(p.docId, docHeaderTokens(passages, p.docId));
   }
   let total = 0;
-  const rows = passages.map((p) => {
-    const tokens = terms(p.body);
+  const rows = passages.map((p, idx) => {
+    const seq = p.seq ?? idx;
+    const isFirstChunk = p.page === firstPageByDoc.get(p.docId) && seq === firstSeqByDoc.get(p.docId);
+    const tokens = unitTerms(p.body, isFirstChunk);
     const counts = new Map<string, number>();
     for (const token of tokens) {
       if (wanted.has(token)) counts.set(token, (counts.get(token) ?? 0) + 1);
@@ -197,15 +274,18 @@ function indexedUnits(source: Evidence): IndexedUnit[] {
   // can silently turn a wrapped negative statement into its opposite.
   let heading = "";
   const units: IndexedUnit[] = [];
-  for (const raw of source.body.split(/(?<=[.!?])\s+|\n\s*\n/u)) {
+  for (const raw of source.body.split(/(?<!\b(?:Pvt|Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|No|vs|e\.g|i\.e|B\.Tech|M\.Tech)\.)(?<=[.!?])\s+|\n\s*\n/iu)) {
     const quote = raw.trim();
     if (quote.length < 3 || quote.length > 900) continue;
     const partLines = quote.split("\n");
     const headings = partLines
       .slice(0, -1)
-      .filter((l) => l.trim().length > 0 && l.trim().length <= 72 && !/[.!?]$/.test(l.trim()));
+      .filter((l) => l.trim().length > 0 && l.trim().length <= 80 && !/[.!?]$/.test(l.trim()));
     if (headings.length) {
-      heading = headings[headings.length - 1].replace(/^#+\s*/, "").trim();
+      heading = headings
+        .slice(-2)
+        .map((h) => h.replace(/^#+\s*/, "").trim())
+        .join(" · ");
     }
     units.push({
       source,
@@ -222,10 +302,17 @@ function evidenceUnits(source: Evidence): Claim[] {
   return indexedUnits(source).map(({ source: s, text, quote }) => ({ source: s, text, quote }));
 }
 
-function docHeaderTokens(passages: Evidence[], docId: string): Set<string> {
+function firstDocPassage(passages: Evidence[], docId: string): Evidence | undefined {
   const docPassages = passages.filter((p) => p.docId === docId);
-  if (!docPassages.length) return new Set();
-  const first = docPassages.reduce((a, b) => (a.page <= b.page ? a : b));
+  if (!docPassages.length) return undefined;
+  return docPassages.reduce((a, b) =>
+    a.page !== b.page ? (a.page < b.page ? a : b) : ((a.seq ?? 0) <= (b.seq ?? 0) ? a : b),
+  );
+}
+
+function docHeaderTokens(passages: Evidence[], docId: string): Set<string> {
+  const first = firstDocPassage(passages, docId);
+  if (!first) return new Set();
   const titleLines = first.body
     .split("\n")
     .slice(0, 3)
@@ -244,10 +331,12 @@ function capitalEntities(question?: string): Set<string> {
 }
 
 function impliedByUnit(key: string, unitTokens: Set<string>): boolean {
+  if ((key === "name" || key === "title") && unitTokens.has("__docname")) return true;
   if ((key === "submit" || key === "send" || key === "must") && unitTokens.has("deadline")) return true;
   if (key === "penalty" && (unitTokens.has("interest") || unitTokens.has("fee"))) return true;
   if ((key === "end" || key === "ends") && unitTokens.has("terminate")) return true;
   if (key === "work" && (unitTokens.has("experience") || unitTokens.has("project"))) return true;
+  if (key === "know" && (unitTokens.has("skill") || unitTokens.has("experience") || unitTokens.has("proficient"))) return true;
   if ((key === "spend" || key === "rate" || key === "cost") &&
       (unitTokens.has("limit") || unitTokens.has("fee") || unitTokens.has("cost"))) return true;
   return false;
@@ -281,10 +370,10 @@ function coversTokens(
   }
 
   // Reject vague single-word filler matches (e.g. "How long is the warranty?" matching only "warranty").
-  const nonImpliedMatch = matchedContent.length;
-  if (nonImpliedMatch === 0) return false;
+  const matchedReal = contentKeys.filter((t) => unitTokens.has(t) || impliedByUnit(t, unitTokens));
+  if (matchedReal.length === 0) return false;
   if (contentKeys.length === 1 && missing.includes("long")) return false;
-  if (nonImpliedMatch === 1 && missing.some((m) => questionWording.has(m)) && keys.length > 2) return false;
+  if (matchedReal.length === 1 && missing.some((m) => questionWording.has(m)) && keys.length > 2) return false;
   return true;
 }
 
@@ -294,10 +383,26 @@ function coversQuestion(
   allowQuestionWording = false,
   headerTokens?: Set<string>,
   capEntities?: Set<string>,
+  isFirstUnitOfDoc = false,
 ) {
   const text = claim.heading ? claim.heading + "\n" + claim.text : claim.text;
   const isTable = claim.text !== claim.quote;
-  return coversTokens(new Set(terms(text)), keys, allowQuestionWording, headerTokens, capEntities, isTable);
+  return coversTokens(
+    new Set(unitTerms(text, isFirstUnitOfDoc)),
+    keys,
+    allowQuestionWording,
+    headerTokens,
+    capEntities,
+    isTable,
+  );
+}
+
+function isDocOpeningUnit(passages: Evidence[], unit: Claim): boolean {
+  const firstPassage = firstDocPassage(passages, unit.source.docId);
+  if (!firstPassage || unit.source !== firstPassage) return false;
+  const firstLine = firstPassage.body.split("\n")[0]?.trim() ?? "";
+  if (/^[•\-*\u2022]/.test(firstLine)) return false;
+  return indexedUnits(firstPassage)[0]?.quote === unit.quote;
 }
 
 export function validateClaims(value: unknown, passages: Evidence[], question?: string): Claim[] {
@@ -326,9 +431,29 @@ export function validateClaims(value: unknown, passages: Evidence[], question?: 
   if (!question || !claims.length) return clean(claims);
   const docHeaders = docHeaderTokens(passages, claims[0].source.docId);
   if (claims.length === 1) {
-    return coversQuestion(claims[0], keys, true, docHeaders, capEntities) ? clean(claims) : [];
+    return coversQuestion(
+      claims[0],
+      keys,
+      true,
+      docHeaders,
+      capEntities,
+      isDocOpeningUnit(passages, claims[0]),
+    )
+      ? clean(claims)
+      : [];
   }
-  if (claims.every((c) => coversQuestion(c, keys, true, docHeaderTokens(passages, c.source.docId), capEntities))) {
+  if (
+    claims.every((c) =>
+      coversQuestion(
+        c,
+        keys,
+        true,
+        docHeaderTokens(passages, c.source.docId),
+        capEntities,
+        isDocOpeningUnit(passages, c),
+      ),
+    )
+  ) {
     return clean(claims);
   }
   // Allow multi-sentence grounding only within the same document when each
@@ -339,7 +464,7 @@ export function validateClaims(value: unknown, passages: Evidence[], question?: 
   const combined = new Set<string>();
   for (const c of claims) {
     const unitText = c.heading ? c.heading + "\n" + c.text : c.text;
-    const unitTokens = new Set(terms(unitText));
+    const unitTokens = new Set(unitTerms(unitText, isDocOpeningUnit(passages, c)));
     if (!keys.some((k) => unitTokens.has(k) || impliedByUnit(k, unitTokens))) return [];
     for (const token of unitTokens) combined.add(token);
   }
@@ -385,12 +510,12 @@ function localModelUrl() {
   if (url.username || url.password) return;
   return new URL("/api/chat", url);
 }
-function rankedPromptUnits(source: Evidence, keys: string[], previousKeys: string[]) {
+function rankedPromptUnits(source: Evidence, keys: string[], previousKeys: string[], isFirstChunk = false) {
   const all = indexedUnits(source);
   if (all.length <= 2) return all;
   const searchKeys = new Set([...keys, ...previousKeys]);
-  const scored = all.map((u) => {
-    const tokens = new Set(terms(u.heading ? u.heading + "\n" + u.text : u.text));
+  const scored = all.map((u, idx) => {
+    const tokens = new Set(unitTerms(u.heading ? u.heading + "\n" + u.text : u.text, isFirstChunk && idx === 0));
     let hits = 0;
     for (const k of searchKeys) {
       if (tokens.has(k) || impliedByUnit(k, tokens)) hits++;
@@ -414,7 +539,8 @@ export async function respond(
   for (const source of candidates) {
     const headerTokens = docHeaderTokens(candidates, source.docId);
     for (const unit of indexedUnits(source)) {
-      if ((keys.length >= 2 || singleTopic) && coversQuestion(unit, keys, true, headerTokens, capEntities)) {
+      const opening = isDocOpeningUnit(candidates, unit);
+      if ((keys.length >= 2 || singleTopic) && coversQuestion(unit, keys, true, headerTokens, capEntities, opening)) {
         matches.set(unit.text, { source: unit.source, text: unit.text, quote: unit.quote });
       }
     }
@@ -455,7 +581,7 @@ export async function respond(
                   currentQuestion: question,
                   evidence: candidates.map((p, i) => ({
                     source: i + 1,
-                    units: rankedPromptUnits(p, keys, previousKeys).map((unit) => ({
+                    units: rankedPromptUnits(p, keys, previousKeys, isDocOpeningUnit(candidates, { source: p, text: indexedUnits(p)[0]?.text ?? "", quote: indexedUnits(p)[0]?.quote ?? "" })).map((unit) => ({
                       unit: unit.unit,
                       ...(unit.heading ? { section: unit.heading } : {}),
                       text: unit.text,

@@ -15,7 +15,15 @@ export function tableCells(line: string): string[] | undefined {
 export function isHeader(line: string): boolean {
   const cells = tableCells(line);
   return !!cells && line.length <= 300 &&
-    cells.every((c) => Boolean(c) && /\p{L}/u.test(c) && !/^[\p{Sc}\d]/u.test(c));
+    cells.every((c) =>
+      Boolean(c) &&
+      c.length <= 45 &&
+      !c.includes(",") &&
+      !/[.!?]$/.test(c) &&
+      /\p{L}/u.test(c) &&
+      !/\d/.test(c) &&
+      !/^\p{Sc}/u.test(c),
+    );
 }
 
 export function isDivider(line: string): boolean {

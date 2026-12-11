@@ -16,6 +16,7 @@ export interface Evidence extends Passage {
   docId: string;
   title: string;
   version: number;
+  seq?: number;
 }
 export type DocumentInfo = {
   id: string;
@@ -112,7 +113,7 @@ export class Store {
   }
   passages(owner: string, docId?: string) {
     const query =
-      "SELECT d.id AS docId,title,version,page,body FROM chunks c JOIN docs d ON c.doc=d.id WHERE d.owner=?";
+      "SELECT c.id AS seq,d.id AS docId,title,version,page,body FROM chunks c JOIN docs d ON c.doc=d.id WHERE d.owner=?";
     return (docId
       ? this.db.prepare(query + " AND d.id=? ORDER BY c.id").all(owner, docId)
       : this.db
