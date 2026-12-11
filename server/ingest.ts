@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { extname } from "node:path";
 import { Problem, type Passage } from "./store.ts";
+import { isHeader, isDivider, tableCells } from "./table.ts";
 
 function readPdf(bytes: Buffer): Promise<string[]> {
   if (!bytes.subarray(0, 1024).includes(Buffer.from("%PDF-")))
@@ -62,14 +63,39 @@ export function chunkPages(pages: string[]): Passage[] {
     const flush = () => {
       const body = buffer.join("\n").trim();
       if (body) chunks.push({ page: index + 1, body });
+      buffer = [];
+      length = 0;
     };
-    for (const raw of page.split(/\r?\n/)) {
-      const line = raw.trimEnd();
+    const lines = page.split(/\r?\n/).map((line) => line.trimEnd());
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const columns = isHeader(line) ? tableCells(line)!.length : 0;
+      let row = i + 1;
+      if (columns && row < lines.length && isDivider(lines[row])) row++;
+      if (columns && row < lines.length && tableCells(lines[row])?.length === columns) {
+        flush();
+        // Keep column labels on each chunk of a long, regular table. Never
+        // infer labels across a page break or across a ragged row.
+        while (row < lines.length && tableCells(lines[row])?.length === columns) {
+          if (length + lines[row].length > 1400) flush();
+          if (!buffer.length) {
+            buffer.push(line);
+            length = line.length + 1;
+          }
+          buffer.push(lines[row]);
+          length += lines[row].length + 1;
+          row++;
+        }
+        flush();
+        i = row - 1;
+        continue;
+      }
       // Physical lines retain table spacing. Split unusually long paragraphs at word boundaries.
       for (const part of line.match(/.{1,600}(?:\s+|$)|.{1,600}/gu) ?? [""]) {
         if (length + part.length > 1400 && buffer.length) {
+          const overlap = buffer.filter((x) => x.trim()).slice(-1);
           flush();
-          buffer = buffer.filter((x) => x.trim()).slice(-1);
+          buffer = overlap;
           length = buffer.join("").length;
         }
         buffer.push(part);

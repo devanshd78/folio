@@ -29,7 +29,12 @@ test("real PDF extraction preserves the cited page, table rows and replacement d
       assert.equal(result.mode, "excerpt");
       assert.equal(result.claims[0].source.page, 2);
       assert.match(result.claims[0].text, new RegExp(days + " days"));
-      assert.match(evidence[1].body, /Delhi\s+INR 4,500/);
+      const limit = "What is the nightly hotel limit for Pune?";
+      const table = await respond(limit, retrieve(limit, evidence), "");
+      assert.equal(table.mode, "excerpt");
+      assert.equal(table.claims[0].source.page, 2);
+      assert.match(table.claims[0].text, /^City\s+Nightly hotel limit\nPune\s+INR 3,500$/);
+      assert.ok(table.claims[0].source.body.includes(table.claims[0].quote));
     }
   } finally {
     if (prior !== undefined) process.env.OLLAMA_URL = prior;
